@@ -30,17 +30,17 @@
 
 * [ ] **AC-6:** Given a downstream delivery failure or timeout when sending a notification, then the service applies the retry policy, updates the notification status on final failure without losing the record, and logs each attempt.
 
-* [ ] **AC-7:** Given any `4xx` or `5xx` error during notification processing, then the service returns a structured error response without exposing sensitive data.
-
-- [ ] **AC-8:** Given a log entry emitted by the service during request or background processing, the log entry includes a valid `business-process ID` to trace the workflow end-to-end.
-
-- [ ] **AC-9:** Given a running service, when `GET /version` is called, then it returns `200` with the build's git SHA.
+- [ ] **AC-7:** Given a running service, when `GET /version` is called, then it returns `200` with the build's git SHA.
 
 **Non-functional**
 
 - [ ] **NFR-1 (Reliability):** Retry up to 5 attempts total with exponential backoff plus jitter (`1s`-`60s`); after the 5th failure mark the delivery `DEAD`, store `last_error`, and emit a dead-letter record.
 - [ ] **NFR-2 (Performance):** `p95` ingestion latency under `120 ms` at `500 rps` sustained; `5s` timeout on external API calls.
 - [ ] **NFR-3 (Security):** Authenticate callers with scoped service bearer tokens; redact bot tokens, SMTP credentials, and webhook URLs from logs and responses (including `last_error`).
+
+* [ ] **NFR-4:** Given any `4xx` or `5xx` error during notification processing, then the service returns a structured error response without exposing sensitive data.
+
+* [ ] **NFR-5:** Given a log entry emitted by the service during request or background processing, the log entry includes a valid `business-process ID` to trace the workflow end-to-end.
 
 **Verification:** `make test-unit` (AC-3, NFR-1), `make test-integration` (AC-1, AC-2, AC-4), `make test-load` (NFR-2), `make check-deps` (section 4 rules), `make smoke` (AC-5).
 
