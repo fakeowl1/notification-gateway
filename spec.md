@@ -90,14 +90,14 @@
 Rules: `channels` is non-empty and a subset of `email|telegram|discord`; each channel needs a matching `recipients` entry; `subject` is required only for `email`; `priority` is `normal|high`. Invalid payload -> `400`. Channel-specific formatting (Markdown/HTML/embeds) is done in adapters, not in the payload. `payload_hash` = SHA-256 of the canonicalized JSON.
 
 ## 5. Data & Relations
-
 ```mermaid
 erDiagram
-    NOTIFICATION ||--o{ DELIVERY : "fan_out"
+    NOTIFICATION ||--o{ DELIVERY : "fan-out"
     NOTIFICATION {
         uuid id PK
-        string idempotency_key
+        string idempotency_key UK
         string payload_hash
+        string business_process_id
         jsonb payload
         string status
         timestamp created_at
@@ -114,9 +114,14 @@ erDiagram
     }
 ```
 
-**Transitions:** notification `PENDING -> PROCESSING -> SENT | PARTIAL_FAILED | FAILED`; delivery `QUEUED -> SENDING -> SENT | RETRYING -> DEAD`. `PENDING -> PROCESSING` happens when the first delivery becomes `SENDING`; the final notification status is set only when all deliveries are terminal (`SENT`/`DEAD`): all `SENT` -> `SENT`, all `DEAD` -> `FAILED`, mixed -> `PARTIAL_FAILED`.  
-Forbidden: `SENT -> RETRYING`, `DEAD -> SENT`.  
+**Transitions:** notification `PENDING -> PROCESSING -> SENT | PARTIAL_FAILED | FAILED`; delivery `QUEUED -> SENDING -> SENT | RETRYING -> DEAD`. `PENDING -> PROCESSING` happens when the first delivery becomes `SENDING`; the final notification status is set only when all deliveries are terminal (`SENT`/`DEAD`): all `SENT` -> `SENT`, all `DEAD` -> `FAILED`, mixed -> `PARTIAL_FAILED`.
+
+Forbidden: `SENT -> RETRYING`, `DEAD -> SENT`.
 **Constraints:** unique index on `NOTIFICATION.idempotency_key` (global, so clients must use UUIDs; concurrent requests with one key are resolved by this index, the loser re-reads the existing row); FK `DELIVERY.notification_id -> NOTIFICATION.id`; index on `DELIVERY(notification_id)`. `next_attempt_at` is informational (shown in `GET`); retry scheduling is done by BullMQ in Valkey, not DB polling.
+
+**Critical data:** `Notification` and `Delivery` tables, with the persistent state required to prevent duplicate or lost deliveries.
+**Non-critical data:** Cache in Valkey that does not affect the main state and can be safely rebuilt.
+**Load & growth:** `Delivery` is expected to have the highest record volume.
 
 ## 6. Data Update Scenarios
 
