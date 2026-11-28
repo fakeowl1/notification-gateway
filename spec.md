@@ -28,9 +28,18 @@
 
 * [ ] **AC-5:** Given a duplicate `POST /api/v1/notifications` request with the same `Idempotency-Key` and a different payload, then the service rejects it with `409 Conflict`, and logs the error.
 
-* [ ] **AC-6:** Given a downstream delivery failure or timeout when sending a notification, then the service applies the retry policy, updates the notification status on final failure without losing the record, and logs each attempt.
+* [ ] **AC-6:** Given a downstream delivery failure or timeout when sending a notification,
+      then the service applies the retry policy, updates the notification status on final failure without losing the record, and logs each attempt.
 
 - [ ] **AC-7:** Given a running service, when `GET /version` is called, then it returns `200` with the build's git SHA.
+
+- [ ] **AC-8:** Given daily backup schedule policies, the service creates a full backup once every 24 hours.
+
+- [ ] **AC-9:** Given incremental backup schedule policies, the service creates an incremental backup every 4 hours.
+
+- [ ] **AC-10:** Given a restore operation after a failure, the service completes recovery within 1 hour (RTO).
+
+- [ ] **AC-11:** Given a data loss incident, data loss does not exceed 8 hours (RPO).
 
 **Non-functional**
 
