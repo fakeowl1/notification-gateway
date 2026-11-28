@@ -26,13 +26,15 @@
   - `400` for an invalid payload or missing `Idempotency-Key`;
   - `503` if PostgreSQL or Valkey is unavailable, with no partial writes.
 
-* [ ] **AC-5:** Given a duplicate `POST /api/v1/notifications` request with the same `Idempotency-Key` and a different payload, then the service rejects it with `409 Conflict`, performs no writes, and logs the error with `business-process ID`.
+* [ ] **AC-5:** Given a duplicate `POST /api/v1/notifications` request with the same `Idempotency-Key` and a different payload, then the service rejects it with `409 Conflict`, and logs the error.
 
-* [ ] **AC-6:** Given a downstream delivery failure or timeout when sending a notification, then the service applies the retry policy, updates the notification status on final failure without losing the record, and logs each attempt with `business-process ID`.
+* [ ] **AC-6:** Given a downstream delivery failure or timeout when sending a notification, then the service applies the retry policy, updates the notification status on final failure without losing the record, and logs each attempt.
 
-* [ ] **AC-7:** Given any `4xx` or `5xx` error during notification processing, then the service returns a structured error response without sensitive data and writes a log entry containing `business-process ID`.
+* [ ] **AC-7:** Given any `4xx` or `5xx` error during notification processing, then the service returns a structured error response without exposing sensitive data.
 
-- [ ] **AC-8:** Given a running service, when `GET /version` is called, then it returns `200` with the build's git SHA.
+- [ ] **AC-8:** Given a log entry emitted by the service during request or background processing, the log entry includes a valid `business-process ID` to trace the workflow end-to-end.
+
+- [ ] **AC-9:** Given a running service, when `GET /version` is called, then it returns `200` with the build's git SHA.
 
 **Non-functional**
 
