@@ -25,7 +25,14 @@
   - `401` for a missing or invalid credential;
   - `400` for an invalid payload or missing `Idempotency-Key`;
   - `503` if PostgreSQL or Valkey is unavailable, with no partial writes.
-- [ ] **AC-5:** Given a running service, when `GET /version` is called, then it returns `200` with the build's git SHA.
+
+* [ ] **AC-5:** Given a duplicate `POST /api/v1/notifications` request with the same `Idempotency-Key` and a different payload, then the service rejects it with `409 Conflict`, performs no writes, and logs the error with `business-process ID`.
+
+* [ ] **AC-6:** Given a downstream delivery failure or timeout when sending a notification, then the service applies the retry policy, updates the notification status on final failure without losing the record, and logs each attempt with `business-process ID`.
+
+* [ ] **AC-7:** Given any `4xx` or `5xx` error during notification processing, then the service returns a structured error response without sensitive data and writes a log entry containing `business-process ID`.
+
+- [ ] **AC-8:** Given a running service, when `GET /version` is called, then it returns `200` with the build's git SHA.
 
 **Non-functional**
 
@@ -46,7 +53,7 @@
 | `adapters`     | Email, Telegram, Discord clients                                 | `core` (ports), `shared` | Swap SDKs without touching `core`    |
 | `shared`       | Config, logger, errors, clock                                    | none                     | Prevents circular imports            |
 
-**Composition root** (`app.ts`, `index.ts`): wires modules together and is the only code that may import all of them; it contains no business logic.  
+**Composition root** (`app.ts`, `index.ts`): wires modules together and is the only code that may import all of them; it contains no business logic.
 **Interaction:** `api` validates and delegates to `core`, which persists state through `repositories` ports and enqueues jobs through `queue` ports; workers pull jobs and call `adapters` through ports defined in `core`.  
 **Forbidden:** `api` -> `adapters`; `adapters` -> other adapters, `queue` or `repositories`; `core` -> external SDKs; only `queue` imports `bullmq`/Valkey client; only `repositories` imports the PostgreSQL driver; `process.env` is read only in `shared/config`. **Enforced by:** `make check-deps` (CI).
 
