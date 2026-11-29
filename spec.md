@@ -37,9 +37,9 @@
 
 - [ ] **AC-9:** Given incremental backup schedule policies, the service creates an incremental backup every 4 hours.
 
-- [ ] **AC-10:** Given a restore operation after a failure, the service completes recovery within 1 hour (RTO).
+- [ ] **AC-10:** Given a restore operation after a failure, the service completes recovery within 1 hour.
 
-- [ ] **AC-11:** Given a data loss incident, data loss does not exceed 8 hours (RPO).
+- [ ] **AC-11:** Given a data loss incident, data loss does not exceed 8 hours.
 
 **Non-functional**
 
