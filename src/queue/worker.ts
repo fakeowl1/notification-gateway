@@ -1,7 +1,7 @@
-import type { NotificationQueue } from "../core/ports.js";
+import type { DeliveryJob, NotificationQueue } from "../core/ports.js";
 
 export class NotificationWorker implements NotificationQueue {
-  enqueue(..._args: unknown[]): unknown {
-    return undefined;
+  async enqueue(_job: DeliveryJob, _delayMs?: number): Promise<void> {
+    throw new Error("BullMQ worker is not configured in the database-free prototype");
   }
 }

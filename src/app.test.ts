@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "./app.js";
 
@@ -5,16 +6,140 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe("GET /version", () => {
-  it("returns the configured GIT_SHA", async () => {
+describe("notification HTTP API", () => {
+  it("supports health and version without authentication", async () => {
     vi.stubEnv("GIT_SHA", "test-sha");
     const app = buildApp();
 
     try {
-      const response = await app.inject({ method: "GET", url: "/version" });
+      const version = await app.inject({ method: "GET", url: "/version" });
+      const health = await app.inject({ method: "GET", url: "/health" });
 
-      expect(response.statusCode).toBe(200);
-      expect(response.json()).toEqual({ version: "test-sha" });
+      expect(version.statusCode).toBe(200);
+      expect(version.json()).toEqual({ version: "test-sha" });
+      expect(health.statusCode).toBe(200);
+      expect(health.json()).toEqual({ status: "ok" });
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("authenticates, accepts, deduplicates, and exposes delivery status", async () => {
+    vi.stubEnv("SERVICE_BEARER_TOKEN", "prototype-token");
+    const app = buildApp();
+    const idempotencyKey = randomUUID();
+    const payload = {
+      channels: ["email", "telegram", "discord"],
+      recipients: {
+        email: "user@example.com",
+        telegram_chat_id: "123456",
+        discord_webhook_url: "https://discord.example/webhook/secret",
+      },
+      subject: "Deployment",
+      body: "Deployment finished",
+      priority: "normal",
+    };
+
+    try {
+      const unauthorized = await app.inject({
+        method: "POST",
+        url: "/api/v1/notifications",
+        headers: { "idempotency-key": randomUUID() },
+        payload,
+      });
+      expect(unauthorized.statusCode).toBe(401);
+
+      const accepted = await app.inject({
+        method: "POST",
+        url: "/api/v1/notifications",
+        headers: {
+          authorization: "Bearer prototype-token",
+          "idempotency-key": idempotencyKey,
+        },
+        payload,
+      });
+      expect(accepted.statusCode).toBe(202);
+      const { id } = accepted.json() as { id: string };
+      expect(accepted.headers.location).toBe(`/api/v1/notifications/${id}`);
+
+      const duplicate = await app.inject({
+        method: "POST",
+        url: "/api/v1/notifications",
+        headers: {
+          authorization: "Bearer prototype-token",
+          "idempotency-key": idempotencyKey,
+        },
+        payload: {
+          priority: "normal",
+          body: "Deployment finished",
+          subject: "Deployment",
+          recipients: payload.recipients,
+          channels: payload.channels,
+        },
+      });
+      expect(duplicate.statusCode).toBe(202);
+      expect(duplicate.json().id).toBe(id);
+
+      const conflict = await app.inject({
+        method: "POST",
+        url: "/api/v1/notifications",
+        headers: {
+          authorization: "Bearer prototype-token",
+          "idempotency-key": idempotencyKey,
+        },
+        payload: { ...payload, body: "Different message" },
+      });
+      expect(conflict.statusCode).toBe(409);
+
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      const status = await app.inject({
+        method: "GET",
+        url: `/api/v1/notifications/${id}`,
+        headers: { authorization: "Bearer prototype-token" },
+      });
+      expect(status.statusCode).toBe(200);
+      expect(status.json().status).toBe("SENT");
+      expect(status.json().deliveries).toHaveLength(3);
+      expect(
+        status
+          .json()
+          .deliveries.every((delivery: { status: string }) => delivery.status === "SENT"),
+      ).toBe(true);
+      expect(
+        status.json().deliveries.map((delivery: { channel: string }) => delivery.channel),
+      ).toEqual(["email", "telegram", "discord"]);
+      expect(status.body).not.toContain("discord.example");
+
+      const missingKey = await app.inject({
+        method: "POST",
+        url: "/api/v1/notifications",
+        headers: { authorization: "Bearer prototype-token" },
+        payload,
+      });
+      expect(missingKey.statusCode).toBe(400);
+
+      const invalidPayload = await app.inject({
+        method: "POST",
+        url: "/api/v1/notifications",
+        headers: {
+          authorization: "Bearer prototype-token",
+          "idempotency-key": randomUUID(),
+        },
+        payload: {
+          channels: ["email"],
+          recipients: {},
+          body: "Missing recipient and subject",
+          priority: "normal",
+        },
+      });
+      expect(invalidPayload.statusCode).toBe(400);
+
+      const notFound = await app.inject({
+        method: "GET",
+        url: `/api/v1/notifications/${randomUUID()}`,
+        headers: { authorization: "Bearer prototype-token" },
+      });
+      expect(notFound.statusCode).toBe(404);
     } finally {
       await app.close();
     }

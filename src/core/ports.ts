@@ -1,15 +1,33 @@
-import type { NotificationPayload } from "../shared/types.js";
+import type {
+  Channel,
+  DeliveryRecord,
+  NotificationPayload,
+  NotificationRecord,
+} from "../shared/types.js";
 
 export interface NotificationRepository {
-  create: (...args: unknown[]) => unknown;
-  findById: (...args: unknown[]) => unknown;
-  findByIdempotencyKey: (...args: unknown[]) => unknown;
+  create(notification: NotificationRecord): Promise<void>;
+  delete(id: string): Promise<void>;
+  findById(id: string): Promise<NotificationRecord | undefined>;
+  findByIdempotencyKey(key: string): Promise<NotificationRecord | undefined>;
+  updateDelivery(
+    notificationId: string,
+    deliveryId: string,
+    update: Partial<DeliveryRecord>,
+  ): Promise<NotificationRecord | undefined>;
+  updateNotification(id: string, update: Pick<NotificationRecord, "status">): Promise<void>;
+}
+
+export interface DeliveryJob {
+  notificationId: string;
+  deliveryId: string;
+  businessProcessId: string;
 }
 
 export interface NotificationQueue {
-  enqueue: (...args: unknown[]) => unknown;
+  enqueue(job: DeliveryJob, delayMs?: number): Promise<void>;
 }
 
 export interface ChannelAdapter {
-  send(payload: NotificationPayload): Promise<{ providerMessageId: string }>;
+  send(payload: NotificationPayload, channel: Channel): Promise<{ providerMessageId: string }>;
 }
