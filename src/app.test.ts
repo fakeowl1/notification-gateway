@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "./app.js";
 import { InMemoryNotificationRepository } from "./repositories/in-memory-notification-repository.js";
@@ -34,7 +35,13 @@ describe("notification HTTP API", () => {
 
   it("authenticates, accepts, deduplicates, and exposes delivery status", async () => {
     vi.stubEnv("SERVICE_BEARER_TOKEN", "prototype-token");
-    const app = buildApp({ repository: new InMemoryNotificationRepository() });
+    const loggerStream = new PassThrough();
+    const logLines: string[] = [];
+    loggerStream.on("data", (chunk: Buffer) => logLines.push(chunk.toString()));
+    const app = buildApp({
+      repository: new InMemoryNotificationRepository(),
+      loggerStream,
+    });
     const idempotencyKey = randomUUID();
     const payload = {
       channels: ["email", "telegram", "discord"],
@@ -69,13 +76,18 @@ describe("notification HTTP API", () => {
       expect(accepted.statusCode).toBe(202);
       const { id } = accepted.json() as { id: string };
       expect(accepted.headers.location).toBe(`/api/v1/notifications/${id}`);
+      expect(accepted.headers["x-business-process-id"]).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+      );
 
+      const businessProcessId = randomUUID();
       const duplicate = await app.inject({
         method: "POST",
         url: "/api/v1/notifications",
         headers: {
           authorization: "Bearer prototype-token",
           "idempotency-key": idempotencyKey,
+          "x-business-process-id": businessProcessId,
         },
         payload: {
           priority: "normal",
@@ -87,6 +99,11 @@ describe("notification HTTP API", () => {
       });
       expect(duplicate.statusCode).toBe(202);
       expect(duplicate.json().id).toBe(id);
+      expect(duplicate.headers["x-business-process-id"]).toBe(businessProcessId);
+      const duplicateLog = logLines
+        .map((line) => JSON.parse(line) as { msg?: string; businessProcessId?: string })
+        .find((record) => record.msg === "Duplicate notification request accepted");
+      expect(duplicateLog?.businessProcessId).toBe(businessProcessId);
 
       const conflict = await app.inject({
         method: "POST",

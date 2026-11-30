@@ -1,4 +1,4 @@
-import { timingSafeEqual, randomUUID } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import { GatewayError } from "../shared/errors.js";
 import type { AppConfig } from "../shared/config.js";
@@ -21,14 +21,6 @@ export function registerApiRoutes(
   getNotifications: () => NotificationService,
   config: AppConfig,
 ): void {
-  app.addHook("onRequest", async (request, reply) => {
-    const suppliedId = request.headers["x-business-process-id"];
-    const businessProcessId =
-      typeof suppliedId === "string" && isUuid(suppliedId) ? suppliedId : randomUUID();
-    request.headers["x-business-process-id"] = businessProcessId;
-    reply.header("x-business-process-id", businessProcessId);
-  });
-
   app.addHook("preHandler", async (request, reply) => {
     if (!request.url.startsWith("/api/v1/")) return;
     if (!authorized(request, config.serviceBearerToken)) {
@@ -49,7 +41,7 @@ export function registerApiRoutes(
     const result = await getNotifications().submit(idempotencyKey, payload, businessProcessId);
     if (!result.created) {
       app.log.info(
-        { businessProcessId, notificationId: result.notification.id },
+        { notificationId: result.notification.id },
         "Duplicate notification request accepted",
       );
     }
@@ -142,10 +134,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function isChannel(value: unknown): value is Channel {
   return value === "email" || value === "telegram" || value === "discord";
-}
-
-function isUuid(value: string): boolean {
-  return /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
 }
 
 function invalid(message: string): never {

@@ -1,4 +1,5 @@
 import type { DeliveryJob, NotificationQueue } from "../core/ports.js";
+import { runWithBusinessProcessId } from "../shared/business-process-context.js";
 
 type Processor = (job: DeliveryJob) => Promise<void>;
 
@@ -21,7 +22,11 @@ export class InMemoryNotificationQueue implements NotificationQueue {
       this.timers.delete(timer);
       const processor = this.processor;
       if (!processor || this.closed) return;
-      void processor(job).catch(() => this.onError(job));
+      runWithBusinessProcessId(job.businessProcessId, () => {
+        void Promise.resolve()
+          .then(() => processor(job))
+          .catch(() => this.onError(job));
+      });
     }, delayMs);
     this.timers.add(timer);
   }

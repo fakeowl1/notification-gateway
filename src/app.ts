@@ -16,6 +16,12 @@ import {
   NotificationServiceContext,
 } from "./core/dependencies.js";
 import { loadConfig, type AppConfig } from "./shared/config.js";
+import {
+  createBusinessProcessId,
+  runWithBusinessProcessId,
+} from "./shared/business-process-context.js";
+import { createLoggerOptions } from "./shared/logger.js";
+import type { AppLoggerStream } from "./shared/logger.js";
 import type { Channel } from "./shared/types.js";
 import { registerApiRoutes } from "./api/routes.js";
 import { PostgresNotificationRepository } from "./repositories/postgres-notification-repository.js";
@@ -33,19 +39,26 @@ export interface BuildAppOptions {
   repository?: NotificationRepository;
   queue?: NotificationQueue;
   adapters?: Partial<Record<Channel, ChannelAdapter>>;
+  loggerStream?: AppLoggerStream;
 }
 
 export function buildApp(options: BuildAppOptions = {}) {
   const app = Fastify({
-    logger: { redact: ["req.headers.authorization"] },
+    logger: createLoggerOptions(options.loggerStream),
     logController: new LogController({ disableRequestLogging: true }),
+  });
+  app.addHook("onRequest", (request, reply, done) => {
+    const header = request.headers["x-business-process-id"];
+    const businessProcessId = createBusinessProcessId(
+      typeof header === "string" ? header : undefined,
+    );
+    request.headers["x-business-process-id"] = businessProcessId;
+    reply.header("x-business-process-id", businessProcessId);
+    runWithBusinessProcessId(businessProcessId, done);
   });
   const config = options.config ?? loadConfig();
   const runtime = createNotificationRuntime(config, options, (job) => {
-    app.log.error(
-      { businessProcessId: job.businessProcessId, notificationId: job.notificationId },
-      "Notification job failed unexpectedly",
-    );
+    app.log.error({ notificationId: job.notificationId }, "Notification job failed unexpectedly");
   });
   app.addHook("onReady", () => runtime.initialize());
   app.addHook("onClose", () => runtime.dispose());
@@ -58,13 +71,9 @@ export function buildApp(options: BuildAppOptions = {}) {
   registerApiRoutes(app, () => runtime.notificationService(), config);
 
   app.setErrorHandler((error, request, reply) => {
-    const businessProcessId = request.headers["x-business-process-id"];
     const code = error instanceof Error && "code" in error ? String(error.code) : "INTERNAL_ERROR";
     if (code === "IDEMPOTENCY_CONFLICT") {
-      app.log.warn(
-        { businessProcessId, code },
-        "Notification request rejected due to idempotency conflict",
-      );
+      app.log.warn({ code }, "Notification request rejected due to idempotency conflict");
       return reply.code(409).send({
         error: {
           code,
@@ -86,7 +95,7 @@ export function buildApp(options: BuildAppOptions = {}) {
         },
       });
     }
-    app.log.error({ businessProcessId, code }, "Notification request failed");
+    app.log.error({ code }, "Notification request failed");
     return reply.code(503).send({
       error: { code: "SERVICE_UNAVAILABLE", message: "Notification service unavailable" },
     });
