@@ -88,7 +88,7 @@ export class PostgresNotificationRepository implements NotificationRepository {
   async initialize(): Promise<void> {
     const client = await this.pool.connect();
     try {
-      await client.query("SELECT 1");
+      await client.query("SELECT now()");
       await client.query(schema);
     } finally {
       client.release();
@@ -96,7 +96,7 @@ export class PostgresNotificationRepository implements NotificationRepository {
   }
 
   async checkHealth(): Promise<void> {
-    await this.pool.query("SELECT 1");
+    await this.pool.query("SELECT now()");
   }
 
   async close(): Promise<void> {
