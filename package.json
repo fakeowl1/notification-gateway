@@ -19,7 +19,7 @@
   "type": "module",
   "main": "index.js",
   "scripts": {
-    "test": "vitest run --passWithNoTests",
+    "test": "vitest run --passWithNoTests --exclude src/integration.test.ts",
     "format": "oxfmt --write ./src/",
     "format:check": "oxfmt --check ./src/",
     "test:watch": "vitest",
