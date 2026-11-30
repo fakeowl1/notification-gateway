@@ -25,8 +25,32 @@ test-integration:
 	DATABASE_URL='postgresql://notification_gateway:notification_gateway@localhost:55432/notification_gateway' VALKEY_URL='redis://localhost:56379' SERVICE_BEARER_TOKEN='integration-test-token' npx vitest run src/integration.test.ts; \
 	status=$$?; docker compose stop postgres valkey >/dev/null 2>&1 || true; exit $$status
 
-test-load:
-	@echo "NFR-2 load test not implemented yet" >&2; exit 1
+test-load: build
+	@set -eu; \
+	docker compose up -d postgres valkey >/dev/null; \
+	app_pid=; \
+	log_file=$$(mktemp); \
+	cleanup() { \
+		if [ -n "$$app_pid" ]; then kill "$$app_pid" 2>/dev/null || true; wait "$$app_pid" 2>/dev/null || true; fi; \
+		docker compose stop postgres valkey >/dev/null 2>&1 || true; \
+		rm -f "$$log_file"; \
+	}; \
+	trap cleanup EXIT; \
+	ready=0; \
+	for i in $$(seq 1 30); do \
+		if docker compose exec -T postgres pg_isready -U notification_gateway -d notification_gateway >/dev/null 2>&1 && docker compose exec -T valkey valkey-cli ping >/dev/null 2>&1; then ready=1; break; fi; \
+		sleep 1; \
+	done; \
+	if [ "$$ready" -ne 1 ]; then echo "PostgreSQL or Valkey did not become ready" >&2; exit 1; fi; \
+	GIT_SHA=$(GIT_SHA) PORT=3998 DATABASE_URL='postgresql://notification_gateway:notification_gateway@localhost:55432/notification_gateway' VALKEY_URL='redis://localhost:56379' SERVICE_BEARER_TOKEN='load-test-token' node dist/index.js >"$$log_file" 2>&1 & \
+	app_pid=$$!; \
+	ready=0; \
+	for i in $$(seq 1 30); do \
+		if curl --fail --silent http://127.0.0.1:3998/health >/dev/null; then ready=1; break; fi; \
+		sleep 1; \
+	done; \
+	if [ "$$ready" -ne 1 ]; then cat "$$log_file" >&2; echo "Application did not become ready" >&2; exit 1; fi; \
+	LOAD_TEST_URL='http://127.0.0.1:3998' EXPECTED_GIT_SHA=$(GIT_SHA) SERVICE_BEARER_TOKEN='load-test-token' node scripts/test-load.mjs
 
 test:
 	npm test
