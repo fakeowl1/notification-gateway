@@ -13,6 +13,15 @@ export interface NotificationRepository {
   delete(id: string): Promise<void>;
   findById(id: string): Promise<NotificationRecord | undefined>;
   findByIdempotencyKey(key: string): Promise<NotificationRecord | undefined>;
+  findPendingDeliveries(): Promise<DeliveryJob[]>;
+  claimDelivery(notificationId: string, deliveryId: string, attemptCount: number): Promise<boolean>;
+  reconcileCompletedNotifications(): Promise<void>;
+  markDeliveryDead(
+    notificationId: string,
+    deliveryId: string,
+    attemptCount: number,
+    lastError: string,
+  ): Promise<void>;
   updateDelivery(
     notificationId: string,
     deliveryId: string,
@@ -32,9 +41,14 @@ export interface DeliveryJob {
   notificationId: string;
   deliveryId: string;
   businessProcessId: string;
+  attemptCount: number;
+  nextAttemptAt: string | null;
 }
 
 export interface NotificationQueue {
+  initialize(): Promise<void>;
+  setProcessor(processor: (job: DeliveryJob) => Promise<void>): void;
+  close(): Promise<void>;
   enqueue(job: DeliveryJob, delayMs?: number): Promise<void>;
 }
 

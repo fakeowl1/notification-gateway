@@ -3,6 +3,7 @@ import { PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "./app.js";
 import { InMemoryNotificationRepository } from "./repositories/in-memory-notification-repository.js";
+import { InMemoryNotificationQueue } from "./queue/in-memory-queue.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -15,7 +16,7 @@ describe("notification HTTP API", () => {
     const initialize = vi.spyOn(repository, "initialize");
     const checkHealth = vi.spyOn(repository, "checkHealth");
     const closeRepository = vi.spyOn(repository, "close");
-    const app = buildApp({ repository });
+    const app = buildApp({ repository, queue: new InMemoryNotificationQueue() });
 
     try {
       const version = await app.inject({ method: "GET", url: "/version" });
@@ -40,6 +41,7 @@ describe("notification HTTP API", () => {
     loggerStream.on("data", (chunk: Buffer) => logLines.push(chunk.toString()));
     const app = buildApp({
       repository: new InMemoryNotificationRepository(),
+      queue: new InMemoryNotificationQueue(),
       loggerStream,
     });
     const idempotencyKey = randomUUID();

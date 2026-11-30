@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Pool, type QueryResultRow } from "pg";
 import { DuplicateIdempotencyKeyError } from "../shared/errors.js";
 import type {
@@ -7,7 +8,7 @@ import type {
   DeliveryStatus,
   Channel,
 } from "../shared/types.js";
-import type { DeliveryUpdate, NotificationRepository } from "../core/ports.js";
+import type { DeliveryJob, DeliveryUpdate, NotificationRepository } from "../core/ports.js";
 
 const schema = `
   CREATE TABLE IF NOT EXISTS notifications (
@@ -27,6 +28,7 @@ const schema = `
     status TEXT NOT NULL CHECK (status IN ('QUEUED', 'SENDING', 'SENT', 'RETRYING', 'DEAD')),
     attempt_count INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
     next_attempt_at TIMESTAMPTZ,
+    lease_until TIMESTAMPTZ,
     last_error TEXT,
     provider_message_id TEXT,
     UNIQUE (notification_id, channel)
@@ -34,6 +36,17 @@ const schema = `
 
   CREATE INDEX IF NOT EXISTS deliveries_notification_id_idx
     ON deliveries(notification_id);
+
+  ALTER TABLE deliveries ADD COLUMN IF NOT EXISTS lease_until TIMESTAMPTZ;
+
+  CREATE TABLE IF NOT EXISTS delivery_dead_letters (
+    id UUID PRIMARY KEY,
+    notification_id UUID NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,
+    delivery_id UUID NOT NULL UNIQUE REFERENCES deliveries(id) ON DELETE CASCADE,
+    attempt_count INTEGER NOT NULL CHECK (attempt_count > 0),
+    last_error TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL
+  );
 `;
 
 interface NotificationRow extends QueryResultRow {
@@ -73,7 +86,13 @@ export class PostgresNotificationRepository implements NotificationRepository {
   }
 
   async initialize(): Promise<void> {
-    await this.pool.query(schema);
+    const client = await this.pool.connect();
+    try {
+      await client.query("SELECT 1");
+      await client.query(schema);
+    } finally {
+      client.release();
+    }
   }
 
   async checkHealth(): Promise<void> {
@@ -161,6 +180,115 @@ export class PostgresNotificationRepository implements NotificationRepository {
     return id ? this.findById(id) : undefined;
   }
 
+  async findPendingDeliveries(): Promise<DeliveryJob[]> {
+    const result = await this.pool.query<{
+      notification_id: string;
+      delivery_id: string;
+      business_process_id: string;
+      attempt_count: number;
+      next_attempt_at: Date | string | null;
+    }>(
+      `SELECT d.notification_id, d.id AS delivery_id, n.business_process_id,
+              d.attempt_count, d.next_attempt_at
+       FROM deliveries d
+       JOIN notifications n ON n.id = d.notification_id
+       WHERE d.status IN ('QUEUED', 'RETRYING')
+          OR (d.status = 'SENDING' AND (d.lease_until IS NULL OR d.lease_until <= NOW()))
+       ORDER BY d.next_attempt_at NULLS FIRST, d.id`,
+    );
+    return result.rows.map((row) => ({
+      notificationId: row.notification_id,
+      deliveryId: row.delivery_id,
+      businessProcessId: row.business_process_id,
+      attemptCount: row.attempt_count,
+      nextAttemptAt: row.next_attempt_at ? asIsoString(row.next_attempt_at) : null,
+    }));
+  }
+
+  async claimDelivery(
+    notificationId: string,
+    deliveryId: string,
+    attemptCount: number,
+  ): Promise<boolean> {
+    const result = await this.pool.query(
+      `UPDATE deliveries
+       SET status = 'SENDING', attempt_count = attempt_count + 1, next_attempt_at = NULL,
+           lease_until = NOW() + INTERVAL '5 minutes'
+       WHERE notification_id = $1 AND id = $2 AND attempt_count = $3
+         AND (
+           status IN ('QUEUED', 'RETRYING')
+           OR (status = 'SENDING' AND (lease_until IS NULL OR lease_until <= NOW()))
+         )
+       RETURNING id`,
+      [notificationId, deliveryId, attemptCount],
+    );
+    return result.rowCount === 1;
+  }
+
+  async reconcileCompletedNotifications(): Promise<void> {
+    await this.pool.query(
+      `UPDATE notifications n
+       SET status = CASE
+         WHEN NOT EXISTS (
+           SELECT 1 FROM deliveries d
+           WHERE d.notification_id = n.id AND d.status <> 'SENT'
+         ) THEN 'SENT'
+         WHEN EXISTS (
+           SELECT 1 FROM deliveries d
+           WHERE d.notification_id = n.id AND d.status = 'SENT'
+         ) THEN 'PARTIAL_FAILED'
+         ELSE 'FAILED'
+       END
+       WHERE n.status IN ('PENDING', 'PROCESSING')
+         AND EXISTS (SELECT 1 FROM deliveries d WHERE d.notification_id = n.id)
+         AND NOT EXISTS (
+           SELECT 1 FROM deliveries d
+           WHERE d.notification_id = n.id AND d.status NOT IN ('SENT', 'DEAD')
+         )`,
+    );
+  }
+
+  async markDeliveryDead(
+    notificationId: string,
+    deliveryId: string,
+    attemptCount: number,
+    lastError: string,
+  ): Promise<void> {
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const result = await client.query(
+        `UPDATE deliveries
+         SET status = 'DEAD', next_attempt_at = NULL, lease_until = NULL, last_error = $4
+         WHERE notification_id = $1 AND id = $2 AND attempt_count = $3 AND status = 'SENDING'
+         RETURNING id`,
+        [notificationId, deliveryId, attemptCount, lastError],
+      );
+      if (result.rowCount === 1) {
+        await client.query(
+          `INSERT INTO delivery_dead_letters
+             (id, notification_id, delivery_id, attempt_count, last_error, created_at)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           ON CONFLICT (delivery_id) DO NOTHING`,
+          [randomUUID(), notificationId, deliveryId, attemptCount, lastError, new Date()],
+        );
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        throw new AggregateError(
+          [error, rollbackError],
+          "Dead-letter transaction failed and rollback could not complete",
+        );
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async updateDelivery(
     notificationId: string,
     deliveryId: string,
@@ -171,6 +299,9 @@ export class PostgresNotificationRepository implements NotificationRepository {
     ) as [keyof DeliveryUpdate, NonNullable<DeliveryUpdate[keyof DeliveryUpdate]>][];
     if (entries.length > 0) {
       const assignments = entries.map(([key], index) => `${deliveryColumns[key]} = $${index + 3}`);
+      if (update.status && update.status !== "SENDING") {
+        assignments.push("lease_until = NULL");
+      }
       await this.pool.query(
         `UPDATE deliveries SET ${assignments.join(", ")}
          WHERE notification_id = $1 AND id = $2`,

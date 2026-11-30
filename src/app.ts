@@ -25,7 +25,7 @@ import type { AppLoggerStream } from "./shared/logger.js";
 import type { Channel } from "./shared/types.js";
 import { registerApiRoutes } from "./api/routes.js";
 import { PostgresNotificationRepository } from "./repositories/postgres-notification-repository.js";
-import { InMemoryNotificationQueue } from "./queue/in-memory-queue.js";
+import { BullMqNotificationQueue } from "./queue/bullmq-notification-queue.js";
 
 export interface NotificationRuntime {
   initialize(): Promise<void>;
@@ -57,9 +57,19 @@ export function buildApp(options: BuildAppOptions = {}) {
     runWithBusinessProcessId(businessProcessId, done);
   });
   const config = options.config ?? loadConfig();
-  const runtime = createNotificationRuntime(config, options, (job) => {
-    app.log.error({ notificationId: job.notificationId }, "Notification job failed unexpectedly");
-  });
+  const runtime = createNotificationRuntime(
+    config,
+    options,
+    (job) => {
+      app.log.error({ notificationId: job.notificationId }, "Notification job failed unexpectedly");
+    },
+    (error) => {
+      app.log.error(
+        { errorName: error instanceof Error ? error.name : "UnknownError" },
+        "Failed to recover pending delivery jobs",
+      );
+    },
+  );
   app.addHook("onReady", () => runtime.initialize());
   app.addHook("onClose", () => runtime.dispose());
 
@@ -108,6 +118,7 @@ function createNotificationRuntime(
   config: AppConfig,
   options: BuildAppOptions,
   onQueueError: (job: DeliveryJob) => void,
+  onRecoveryError: (error: unknown) => void,
 ): NotificationRuntime {
   const configLayer = Layer.succeed(AppConfigService)(config);
   const repositoryLayer = Layer.effect(
@@ -131,16 +142,14 @@ function createNotificationRuntime(
   const queueLayer = Layer.effect(
     NotificationQueueService,
     Effect.gen(function* () {
+      const currentConfig = yield* AppConfigService;
       const queue = yield* Effect.acquireRelease(
-        Effect.sync(() => options.queue ?? new InMemoryNotificationQueue(onQueueError)),
-        (resource) =>
-          Effect.sync(() => {
-            if (resource instanceof InMemoryNotificationQueue) resource.close();
-          }),
+        Effect.sync(() => options.queue ?? createBullMqQueue(currentConfig, onQueueError)),
+        (resource) => Effect.promise(() => resource.close()),
       );
       return NotificationQueueService.of(queue);
     }),
-  );
+  ).pipe(Layer.provideMerge(configLayer));
   const prototypeAdapter = new PrototypeChannelAdapter();
   const adapters: Record<Channel, ChannelAdapter> = {
     email: options.adapters?.email ?? prototypeAdapter,
@@ -157,6 +166,7 @@ function createNotificationRuntime(
   let notifications: NotificationService | undefined;
   let repository: NotificationRepository | undefined;
   let queue: NotificationQueue | undefined;
+  let recoveryTimer: ReturnType<typeof setInterval> | undefined;
 
   return {
     async initialize() {
@@ -173,9 +183,13 @@ function createNotificationRuntime(
       repository = resources.repository;
       queue = resources.queue;
       const notificationService = resources.notifications;
-      if (queue instanceof InMemoryNotificationQueue) {
-        queue.setProcessor((job) => notificationService.processDelivery(job));
-      }
+      queue.setProcessor((job) => notificationService.processDelivery(job));
+      await queue.initialize();
+      await notificationService.recoverPendingDeliveries();
+      recoveryTimer = setInterval(() => {
+        void notificationService.recoverPendingDeliveries().catch(onRecoveryError);
+      }, 30_000);
+      recoveryTimer.unref();
     },
     notificationService() {
       if (!notifications) throw new Error("Notification runtime is not initialized");
@@ -185,7 +199,8 @@ function createNotificationRuntime(
       if (!repository) throw new Error("Notification runtime is not initialized");
       return repository.checkHealth();
     },
-    dispose() {
+    async dispose() {
+      if (recoveryTimer) clearInterval(recoveryTimer);
       return managedRuntime.dispose();
     },
   };
@@ -196,4 +211,14 @@ function createPostgresRepository(config: AppConfig): PostgresNotificationReposi
     throw new Error("DATABASE_URL must be configured");
   }
   return new PostgresNotificationRepository(config.postgresUrl);
+}
+
+function createBullMqQueue(
+  config: AppConfig,
+  onQueueError: (job: DeliveryJob) => void,
+): BullMqNotificationQueue {
+  if (!config.valkeyUrl) {
+    throw new Error("VALKEY_URL must be configured");
+  }
+  return new BullMqNotificationQueue(config.valkeyUrl, onQueueError);
 }

@@ -4,9 +4,9 @@ A microservice for multi-channel notifications (Email, Telegram, Discord).
 
 ## Prototype
 
-Notification state is stored in PostgreSQL. The queue and provider adapters remain simulated and in-memory: no real messages are sent, and queued work may be lost when the service restarts.
+Notification state and dead-letter records are stored in PostgreSQL; delivery jobs are stored in BullMQ/Valkey. The provider adapters remain simulated: no real messages are sent. Delivery is at-least-once, and PostgreSQL reconciliation re-enqueues pending deliveries at startup and periodically.
 
-Start the local database with `docker compose up -d postgres`, set `DATABASE_URL=postgresql://notification_gateway:notification_gateway@localhost:5432/notification_gateway` and `SERVICE_BEARER_TOKEN`, then run `npm run build && npm start`. The service creates its schema at startup. Authenticated API requests use `Authorization: Bearer <SERVICE_BEARER_TOKEN>`.
+Start the local dependencies with `docker compose up -d postgres valkey`, set `DATABASE_URL=postgresql://notification_gateway:notification_gateway@localhost:5432/notification_gateway`, `VALKEY_URL=redis://localhost:6379`, and `SERVICE_BEARER_TOKEN`, then run `npm run build && npm start`. Startup explicitly opens and checks the PostgreSQL connection, initializes the schema, and verifies Valkey before accepting requests. Authenticated API requests use `Authorization: Bearer <SERVICE_BEARER_TOKEN>`.
 
 - `POST /api/v1/notifications` with `Idempotency-Key` submits deliveries for `email`, `telegram`, and/or `discord`.
 - `GET /api/v1/notifications/:id` returns aggregate and per-channel delivery status.

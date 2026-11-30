@@ -1,6 +1,6 @@
 import { DuplicateIdempotencyKeyError } from "../shared/errors.js";
 import type { NotificationRecord } from "../shared/types.js";
-import type { DeliveryUpdate, NotificationRepository } from "../core/ports.js";
+import type { DeliveryJob, DeliveryUpdate, NotificationRepository } from "../core/ports.js";
 
 export class InMemoryNotificationRepository implements NotificationRepository {
   private readonly notifications = new Map<string, NotificationRecord>();
@@ -35,6 +35,80 @@ export class InMemoryNotificationRepository implements NotificationRepository {
   async findByIdempotencyKey(key: string): Promise<NotificationRecord | undefined> {
     const id = this.idempotencyKeys.get(key);
     return id ? this.findById(id) : undefined;
+  }
+
+  async findPendingDeliveries(): Promise<DeliveryJob[]> {
+    return [...this.notifications.values()].flatMap((notification) =>
+      notification.deliveries
+        .filter((delivery) => delivery.status === "QUEUED" || delivery.status === "RETRYING")
+        .map((delivery) => ({
+          notificationId: notification.id,
+          deliveryId: delivery.id,
+          businessProcessId: notification.businessProcessId,
+          attemptCount: delivery.attemptCount,
+          nextAttemptAt: delivery.nextAttemptAt,
+        })),
+    );
+  }
+
+  async claimDelivery(
+    notificationId: string,
+    deliveryId: string,
+    attemptCount: number,
+  ): Promise<boolean> {
+    const delivery = this.notifications
+      .get(notificationId)
+      ?.deliveries.find((item) => item.id === deliveryId);
+    if (
+      !delivery ||
+      delivery.attemptCount !== attemptCount ||
+      delivery.status === "SENT" ||
+      delivery.status === "DEAD" ||
+      delivery.status === "SENDING"
+    ) {
+      return false;
+    }
+    delivery.status = "SENDING";
+    delivery.attemptCount += 1;
+    delivery.nextAttemptAt = null;
+    return true;
+  }
+
+  async reconcileCompletedNotifications(): Promise<void> {
+    for (const notification of this.notifications.values()) {
+      if (
+        !notification.deliveries.length ||
+        !notification.deliveries.every((delivery) => ["SENT", "DEAD"].includes(delivery.status))
+      ) {
+        continue;
+      }
+      const sentCount = notification.deliveries.filter(
+        (delivery) => delivery.status === "SENT",
+      ).length;
+      notification.status =
+        sentCount === notification.deliveries.length
+          ? "SENT"
+          : sentCount === 0
+            ? "FAILED"
+            : "PARTIAL_FAILED";
+    }
+  }
+
+  async markDeliveryDead(
+    notificationId: string,
+    deliveryId: string,
+    attemptCount: number,
+    lastError: string,
+  ): Promise<void> {
+    const delivery = this.notifications
+      .get(notificationId)
+      ?.deliveries.find((item) => item.id === deliveryId);
+    if (!delivery || delivery.status !== "SENDING" || delivery.attemptCount !== attemptCount) {
+      return;
+    }
+    delivery.status = "DEAD";
+    delivery.lastError = lastError;
+    delivery.nextAttemptAt = null;
   }
 
   async updateDelivery(

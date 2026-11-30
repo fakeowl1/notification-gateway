@@ -85,22 +85,15 @@ export class NotificationService {
       return this.resolveDuplicate(concurrent, payloadHash);
     }
 
-    try {
-      await Promise.all(
-        notification.deliveries.map((delivery) =>
-          this.queue.enqueue({
-            notificationId,
-            deliveryId: delivery.id,
-            businessProcessId,
-          }),
-        ),
-      );
-    } catch {
-      await this.repository.delete(notificationId);
-      throw new GatewayError("SERVICE_UNAVAILABLE", "Notification service unavailable");
-    }
+    await this.enqueuePending(notification);
 
     return { notification, created: true };
+  }
+
+  async recoverPendingDeliveries(): Promise<void> {
+    await this.repository.reconcileCompletedNotifications();
+    const jobs = await this.repository.findPendingDeliveries();
+    await Promise.all(jobs.map((job) => this.enqueueJob(job)));
   }
 
   async get(id: string): Promise<NotificationRecord | undefined> {
@@ -114,39 +107,55 @@ export class NotificationService {
       return;
     }
 
-    await this.repository.updateNotification(notification.id, { status: "PROCESSING" });
-    const attemptCount = delivery.attemptCount + 1;
-    await this.repository.updateDelivery(notification.id, delivery.id, {
-      status: "SENDING",
-      attemptCount,
-      nextAttemptAt: null,
-    });
+    const claimed = await this.repository.claimDelivery(
+      notification.id,
+      delivery.id,
+      job.attemptCount,
+    );
+    if (!claimed) return;
 
+    await this.repository.updateNotification(notification.id, { status: "PROCESSING" });
+    const attemptCount = job.attemptCount + 1;
+
+    let result: { providerMessageId: string };
     try {
-      const result = await this.adapters[delivery.channel].send(
-        notification.payload,
-        delivery.channel,
-      );
-      await this.repository.updateDelivery(notification.id, delivery.id, {
-        status: "SENT",
-        providerMessageId: result.providerMessageId,
-        lastError: null,
-      });
+      result = await this.adapters[delivery.channel].send(notification.payload, delivery.channel);
     } catch {
       const terminal = attemptCount >= MAX_ATTEMPTS;
       const delayMs = retryDelayMs(attemptCount);
       const nextAttemptAt = terminal ? null : new Date(Date.now() + delayMs).toISOString();
-      await this.repository.updateDelivery(notification.id, delivery.id, {
-        status: terminal ? "DEAD" : "RETRYING",
-        lastError: "Delivery attempt failed",
-        nextAttemptAt,
-      });
-
-      if (!terminal) {
-        await this.queue.enqueue(job, delayMs);
+      if (terminal) {
+        await this.repository.markDeliveryDead(
+          notification.id,
+          delivery.id,
+          attemptCount,
+          "Delivery attempt failed",
+        );
+      } else {
+        await this.repository.updateDelivery(notification.id, delivery.id, {
+          status: "RETRYING",
+          lastError: "Delivery attempt failed",
+          nextAttemptAt,
+        });
+        await this.queue.enqueue(
+          {
+            ...job,
+            attemptCount,
+            nextAttemptAt,
+          },
+          delayMs,
+        );
       }
+
+      await this.finalizeIfComplete(notification.id);
+      return;
     }
 
+    await this.repository.updateDelivery(notification.id, delivery.id, {
+      status: "SENT",
+      providerMessageId: result.providerMessageId,
+      lastError: null,
+    });
     await this.finalizeIfComplete(notification.id);
   }
 
@@ -160,7 +169,30 @@ export class NotificationService {
         "Idempotency key was used with a different payload",
       );
     }
+    await this.enqueuePending(existing);
     return { notification: existing, created: false };
+  }
+
+  private async enqueuePending(notification: NotificationRecord): Promise<void> {
+    const pending = notification.deliveries.filter(
+      (delivery) => delivery.status === "QUEUED" || delivery.status === "RETRYING",
+    );
+    await Promise.all(
+      pending.map((delivery) =>
+        this.enqueueJob({
+          notificationId: notification.id,
+          deliveryId: delivery.id,
+          businessProcessId: notification.businessProcessId,
+          attemptCount: delivery.attemptCount,
+          nextAttemptAt: delivery.nextAttemptAt,
+        }),
+      ),
+    );
+  }
+
+  private enqueueJob(job: DeliveryJob): Promise<void> {
+    const delayMs = job.nextAttemptAt ? Math.max(0, Date.parse(job.nextAttemptAt) - Date.now()) : 0;
+    return this.queue.enqueue(job, delayMs);
   }
 
   private async finalizeIfComplete(notificationId: string): Promise<void> {

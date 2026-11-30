@@ -31,8 +31,10 @@
     "start": "node dist/index.js"
   },
   "dependencies": {
+    "bullmq": "^6.7.10",
     "effect": "^4.1.7",
     "fastify": "^5.12.8",
+    "ioredis": "^6.1.0",
     "pg": "^8.23.1"
   },
   "devDependencies": {
