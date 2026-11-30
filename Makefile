@@ -18,7 +18,12 @@ test-unit:
 	npm test
 
 test-integration:
-	npm test
+	@docker compose up -d postgres valkey >/dev/null; \
+	for i in $$(seq 1 30); do docker compose exec -T postgres pg_isready -U notification_gateway -d notification_gateway >/dev/null 2>&1 && break; sleep 1; done; \
+	docker compose exec -T postgres pg_isready -U notification_gateway -d notification_gateway >/dev/null 2>&1 || exit 1; \
+	docker compose exec -T valkey valkey-cli -p 6379 ping >/dev/null 2>&1 || exit 1; \
+	DATABASE_URL='postgresql://notification_gateway:notification_gateway@localhost:55432/notification_gateway' VALKEY_URL='redis://localhost:56379' SERVICE_BEARER_TOKEN='integration-test-token' npx vitest run src/integration.test.ts; \
+	status=$$?; docker compose stop postgres valkey >/dev/null 2>&1 || true; exit $$status
 
 test-load:
 	@echo "NFR-2 load test not implemented yet" >&2; exit 1
@@ -33,7 +38,9 @@ run: build
 	GIT_SHA=$(GIT_SHA) node dist/index.js
 
 smoke: build
-	@GIT_SHA=$(GIT_SHA) PORT=3999 node dist/index.js & \
+	@docker compose up -d postgres valkey >/dev/null; \
+	trap 'kill $$pid 2>/dev/null || true; docker compose stop postgres valkey >/dev/null 2>&1 || true' EXIT; \
+	GIT_SHA=$(GIT_SHA) PORT=3999 DATABASE_URL='postgresql://notification_gateway:notification_gateway@localhost:55432/notification_gateway' VALKEY_URL='redis://localhost:56379' SERVICE_BEARER_TOKEN='smoke-token' node dist/index.js & \
 	pid=$$!; sleep 1; \
 	out=$$(curl -s localhost:3999/version); \
 	kill $$pid; \

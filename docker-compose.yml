@@ -1,4 +1,29 @@
 services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    environment:
+      PORT: 3000
+      GIT_SHA: ${GIT_SHA:-dev}
+      DATABASE_URL: postgresql://notification_gateway:notification_gateway@postgres:5432/notification_gateway
+      VALKEY_URL: redis://valkey:6379
+      SERVICE_BEARER_TOKEN: ${SERVICE_BEARER_TOKEN:-local-dev-token}
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    restart: unless-stopped
+
   postgres:
     image: postgres:17
     environment:
@@ -6,9 +31,28 @@ services:
       POSTGRES_USER: notification_gateway
       POSTGRES_PASSWORD: notification_gateway
     ports:
-      - "5432:5432"
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U notification_gateway -d notification_gateway"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
 
   valkey:
     image: valkey/valkey:8
+    command: ["valkey-server", "--appendonly", "yes"]
     ports:
-      - "6379:6379"
+      - "127.0.0.1:56379:6379"
+    volumes:
+      - valkey-data:/data
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres-data:
+  valkey-data:

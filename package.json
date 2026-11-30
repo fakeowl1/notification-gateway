@@ -19,22 +19,27 @@
   "type": "module",
   "main": "index.js",
   "scripts": {
-    "test": "vitest run --passWithNoTests",
-    "format": "oxfmt --write .",
-    "format:check": "oxfmt --check .",
+    "test": "vitest run --passWithNoTests --exclude src/integration.test.ts",
+    "format": "oxfmt --write ./src/",
+    "format:check": "oxfmt --check ./src/",
     "test:watch": "vitest",
     "lint": "oxlint",
     "typecheck": "tsc --noEmit",
     "build": "tsc",
-    "check-deps": "node scripts/check-deps.mjs",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm run test",
-    "prepare": "husky"
+    "prepare": "husky",
+    "start": "node dist/index.js"
   },
   "dependencies": {
-    "fastify": "^5.12.8"
+    "bullmq": "^6.7.10",
+    "effect": "^4.1.7",
+    "fastify": "^5.12.8",
+    "ioredis": "^6.1.0",
+    "pg": "^8.23.1"
   },
   "devDependencies": {
     "@types/node": "^26.6.6",
+    "@types/pg": "^8.23.1",
     "husky": "^9.1.7",
     "oxfmt": "^0.80.0",
     "oxlint": "^1.95.0",

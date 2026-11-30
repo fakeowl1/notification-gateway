@@ -6,3 +6,9 @@ export class GatewayError extends Error {
     super(message);
   }
 }
+
+export class DuplicateIdempotencyKeyError extends Error {
+  constructor() {
+    super("Idempotency key already exists");
+  }
+}
