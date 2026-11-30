@@ -1,12 +1,32 @@
 import Fastify, { LogController } from "fastify";
+import { Effect, Layer, ManagedRuntime } from "effect";
 import { PrototypeChannelAdapter } from "./adapters/prototype.js";
-import type { ChannelAdapter, NotificationQueue, NotificationRepository } from "./core/ports.js";
+import type {
+  ChannelAdapter,
+  DeliveryJob,
+  NotificationQueue,
+  NotificationRepository,
+} from "./core/ports.js";
 import { NotificationService } from "./core/notification-service.js";
+import {
+  AppConfigService,
+  ChannelAdaptersService,
+  NotificationQueueService,
+  NotificationRepositoryService,
+  NotificationServiceContext,
+} from "./core/dependencies.js";
 import { loadConfig, type AppConfig } from "./shared/config.js";
 import type { Channel } from "./shared/types.js";
 import { registerApiRoutes } from "./api/routes.js";
 import { PostgresNotificationRepository } from "./repositories/postgres-notification-repository.js";
 import { InMemoryNotificationQueue } from "./queue/in-memory-queue.js";
+
+export interface NotificationRuntime {
+  initialize(): Promise<void>;
+  notificationService(): NotificationService;
+  checkDatabase(): Promise<void>;
+  dispose(): Promise<void>;
+}
 
 export interface BuildAppOptions {
   config?: AppConfig;
@@ -21,35 +41,21 @@ export function buildApp(options: BuildAppOptions = {}) {
     logController: new LogController({ disableRequestLogging: true }),
   });
   const config = options.config ?? loadConfig();
-  const repository = options.repository ?? createPostgresRepository(config);
-  const queue =
-    options.queue ??
-    new InMemoryNotificationQueue((job) => {
-      app.log.error(
-        { businessProcessId: job.businessProcessId, notificationId: job.notificationId },
-        "Notification job failed unexpectedly",
-      );
-    });
-  const prototypeAdapter = new PrototypeChannelAdapter();
-  const adapters: Record<Channel, ChannelAdapter> = {
-    email: options.adapters?.email ?? prototypeAdapter,
-    telegram: options.adapters?.telegram ?? prototypeAdapter,
-    discord: options.adapters?.discord ?? prototypeAdapter,
-  };
-  const notifications = new NotificationService(repository, queue, adapters);
-  app.addHook("onReady", () => repository.initialize());
-  app.addHook("onClose", () => repository.close());
-  if (queue instanceof InMemoryNotificationQueue) {
-    queue.setProcessor((job) => notifications.processDelivery(job));
-    app.addHook("onClose", async () => queue.close());
-  }
+  const runtime = createNotificationRuntime(config, options, (job) => {
+    app.log.error(
+      { businessProcessId: job.businessProcessId, notificationId: job.notificationId },
+      "Notification job failed unexpectedly",
+    );
+  });
+  app.addHook("onReady", () => runtime.initialize());
+  app.addHook("onClose", () => runtime.dispose());
 
   app.get("/version", async () => ({ version: config.gitSha }));
   app.get("/health", async () => {
-    await repository.checkHealth();
+    await runtime.checkDatabase();
     return { status: "ok" };
   });
-  registerApiRoutes(app, notifications, config);
+  registerApiRoutes(app, () => runtime.notificationService(), config);
 
   app.setErrorHandler((error, request, reply) => {
     const businessProcessId = request.headers["x-business-process-id"];
@@ -87,6 +93,93 @@ export function buildApp(options: BuildAppOptions = {}) {
   });
 
   return app;
+}
+
+function createNotificationRuntime(
+  config: AppConfig,
+  options: BuildAppOptions,
+  onQueueError: (job: DeliveryJob) => void,
+): NotificationRuntime {
+  const configLayer = Layer.succeed(AppConfigService)(config);
+  const repositoryLayer = Layer.effect(
+    NotificationRepositoryService,
+    Effect.gen(function* () {
+      const currentConfig = yield* AppConfigService;
+      const repository = yield* Effect.acquireRelease(
+        Effect.sync(() => options.repository ?? createPostgresRepository(currentConfig)),
+        (resource) => Effect.promise(() => resource.close()),
+      );
+      yield* Effect.tryPromise({
+        try: async () => {
+          await repository.initialize();
+          await repository.checkHealth();
+        },
+        catch: (cause) => cause,
+      });
+      return NotificationRepositoryService.of(repository);
+    }),
+  );
+  const queueLayer = Layer.effect(
+    NotificationQueueService,
+    Effect.gen(function* () {
+      const queue = yield* Effect.acquireRelease(
+        Effect.sync(() => options.queue ?? new InMemoryNotificationQueue(onQueueError)),
+        (resource) =>
+          Effect.sync(() => {
+            if (resource instanceof InMemoryNotificationQueue) resource.close();
+          }),
+      );
+      return NotificationQueueService.of(queue);
+    }),
+  );
+  const prototypeAdapter = new PrototypeChannelAdapter();
+  const adapters: Record<Channel, ChannelAdapter> = {
+    email: options.adapters?.email ?? prototypeAdapter,
+    telegram: options.adapters?.telegram ?? prototypeAdapter,
+    discord: options.adapters?.discord ?? prototypeAdapter,
+  };
+  const infrastructureLayer = Layer.mergeAll(
+    repositoryLayer.pipe(Layer.provideMerge(configLayer)),
+    queueLayer,
+    Layer.succeed(ChannelAdaptersService)(adapters),
+  );
+  const applicationLayer = NotificationService.layer.pipe(Layer.provideMerge(infrastructureLayer));
+  const managedRuntime = ManagedRuntime.make(applicationLayer);
+  let notifications: NotificationService | undefined;
+  let repository: NotificationRepository | undefined;
+  let queue: NotificationQueue | undefined;
+
+  return {
+    async initialize() {
+      const resources = await managedRuntime.runPromise(
+        Effect.gen(function* () {
+          return {
+            notifications: yield* NotificationServiceContext,
+            repository: yield* NotificationRepositoryService,
+            queue: yield* NotificationQueueService,
+          };
+        }),
+      );
+      notifications = resources.notifications;
+      repository = resources.repository;
+      queue = resources.queue;
+      const notificationService = resources.notifications;
+      if (queue instanceof InMemoryNotificationQueue) {
+        queue.setProcessor((job) => notificationService.processDelivery(job));
+      }
+    },
+    notificationService() {
+      if (!notifications) throw new Error("Notification runtime is not initialized");
+      return notifications;
+    },
+    checkDatabase() {
+      if (!repository) throw new Error("Notification runtime is not initialized");
+      return repository.checkHealth();
+    },
+    dispose() {
+      return managedRuntime.dispose();
+    },
+  };
 }
 
 function createPostgresRepository(config: AppConfig): PostgresNotificationRepository {

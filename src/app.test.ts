@@ -10,7 +10,11 @@ afterEach(() => {
 describe("notification HTTP API", () => {
   it("supports health and version without authentication", async () => {
     vi.stubEnv("GIT_SHA", "test-sha");
-    const app = buildApp({ repository: new InMemoryNotificationRepository() });
+    const repository = new InMemoryNotificationRepository();
+    const initialize = vi.spyOn(repository, "initialize");
+    const checkHealth = vi.spyOn(repository, "checkHealth");
+    const closeRepository = vi.spyOn(repository, "close");
+    const app = buildApp({ repository });
 
     try {
       const version = await app.inject({ method: "GET", url: "/version" });
@@ -20,9 +24,12 @@ describe("notification HTTP API", () => {
       expect(version.json()).toEqual({ version: "test-sha" });
       expect(health.statusCode).toBe(200);
       expect(health.json()).toEqual({ status: "ok" });
+      expect(initialize).toHaveBeenCalledOnce();
+      expect(checkHealth).toHaveBeenCalledTimes(2);
     } finally {
       await app.close();
     }
+    expect(closeRepository).toHaveBeenCalledOnce();
   });
 
   it("authenticates, accepts, deduplicates, and exposes delivery status", async () => {

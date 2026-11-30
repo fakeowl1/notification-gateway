@@ -18,7 +18,7 @@ const recipientKey: Record<Channel, string> = {
 
 export function registerApiRoutes(
   app: FastifyInstance,
-  notifications: NotificationService,
+  getNotifications: () => NotificationService,
   config: AppConfig,
 ): void {
   app.addHook("onRequest", async (request, reply) => {
@@ -46,7 +46,7 @@ export function registerApiRoutes(
 
     const payload = validatePayload(request.body);
     const businessProcessId = request.headers["x-business-process-id"] as string;
-    const result = await notifications.submit(idempotencyKey, payload, businessProcessId);
+    const result = await getNotifications().submit(idempotencyKey, payload, businessProcessId);
     if (!result.created) {
       app.log.info(
         { businessProcessId, notificationId: result.notification.id },
@@ -64,7 +64,7 @@ export function registerApiRoutes(
   });
 
   app.get<{ Params: { id: string } }>("/api/v1/notifications/:id", async (request, reply) => {
-    const notification = await notifications.get(request.params.id);
+    const notification = await getNotifications().get(request.params.id);
     if (!notification) {
       return reply.code(404).send({
         error: { code: "NOT_FOUND", message: "Notification not found" },

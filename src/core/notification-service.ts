@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { Effect, Layer } from "effect";
 import { DuplicateIdempotencyKeyError, GatewayError } from "../shared/errors.js";
 import type {
   Channel,
@@ -12,10 +13,26 @@ import type {
   NotificationQueue,
   NotificationRepository,
 } from "./ports.js";
+import {
+  ChannelAdaptersService,
+  NotificationQueueService,
+  NotificationRepositoryService,
+  NotificationServiceContext,
+} from "./dependencies.js";
 
 const MAX_ATTEMPTS = 5;
 
 export class NotificationService {
+  static readonly layer = Layer.effect(
+    NotificationServiceContext,
+    Effect.gen(function* () {
+      const repository = yield* NotificationRepositoryService;
+      const queue = yield* NotificationQueueService;
+      const adapters = yield* ChannelAdaptersService;
+      return NotificationServiceContext.of(new NotificationService(repository, queue, adapters));
+    }),
+  );
+
   constructor(
     private readonly repository: NotificationRepository,
     private readonly queue: NotificationQueue,
