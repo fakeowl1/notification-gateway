@@ -1,10 +1,16 @@
 import { DuplicateIdempotencyKeyError } from "../shared/errors.js";
-import type { DeliveryRecord, NotificationRecord } from "../shared/types.js";
-import type { NotificationRepository } from "../core/ports.js";
+import type { NotificationRecord } from "../shared/types.js";
+import type { DeliveryUpdate, NotificationRepository } from "../core/ports.js";
 
 export class InMemoryNotificationRepository implements NotificationRepository {
   private readonly notifications = new Map<string, NotificationRecord>();
   private readonly idempotencyKeys = new Map<string, string>();
+
+  async initialize(): Promise<void> {}
+
+  async checkHealth(): Promise<void> {}
+
+  async close(): Promise<void> {}
 
   async create(notification: NotificationRecord): Promise<void> {
     if (this.idempotencyKeys.has(notification.idempotencyKey)) {
@@ -34,7 +40,7 @@ export class InMemoryNotificationRepository implements NotificationRepository {
   async updateDelivery(
     notificationId: string,
     deliveryId: string,
-    update: Partial<DeliveryRecord>,
+    update: DeliveryUpdate,
   ): Promise<NotificationRecord | undefined> {
     const notification = this.notifications.get(notificationId);
     const delivery = notification?.deliveries.find((item) => item.id === deliveryId);

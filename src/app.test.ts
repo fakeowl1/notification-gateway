@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "./app.js";
+import { InMemoryNotificationRepository } from "./repositories/in-memory-notification-repository.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -9,7 +10,7 @@ afterEach(() => {
 describe("notification HTTP API", () => {
   it("supports health and version without authentication", async () => {
     vi.stubEnv("GIT_SHA", "test-sha");
-    const app = buildApp();
+    const app = buildApp({ repository: new InMemoryNotificationRepository() });
 
     try {
       const version = await app.inject({ method: "GET", url: "/version" });
@@ -26,7 +27,7 @@ describe("notification HTTP API", () => {
 
   it("authenticates, accepts, deduplicates, and exposes delivery status", async () => {
     vi.stubEnv("SERVICE_BEARER_TOKEN", "prototype-token");
-    const app = buildApp();
+    const app = buildApp({ repository: new InMemoryNotificationRepository() });
     const idempotencyKey = randomUUID();
     const payload = {
       channels: ["email", "telegram", "discord"],

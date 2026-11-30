@@ -5,7 +5,7 @@ import { NotificationService } from "./core/notification-service.js";
 import { loadConfig, type AppConfig } from "./shared/config.js";
 import type { Channel } from "./shared/types.js";
 import { registerApiRoutes } from "./api/routes.js";
-import { InMemoryNotificationRepository } from "./repositories/in-memory-notification-repository.js";
+import { PostgresNotificationRepository } from "./repositories/postgres-notification-repository.js";
 import { InMemoryNotificationQueue } from "./queue/in-memory-queue.js";
 
 export interface BuildAppOptions {
@@ -21,7 +21,7 @@ export function buildApp(options: BuildAppOptions = {}) {
     logController: new LogController({ disableRequestLogging: true }),
   });
   const config = options.config ?? loadConfig();
-  const repository = options.repository ?? new InMemoryNotificationRepository();
+  const repository = options.repository ?? createPostgresRepository(config);
   const queue =
     options.queue ??
     new InMemoryNotificationQueue((job) => {
@@ -37,13 +37,18 @@ export function buildApp(options: BuildAppOptions = {}) {
     discord: options.adapters?.discord ?? prototypeAdapter,
   };
   const notifications = new NotificationService(repository, queue, adapters);
+  app.addHook("onReady", () => repository.initialize());
+  app.addHook("onClose", () => repository.close());
   if (queue instanceof InMemoryNotificationQueue) {
     queue.setProcessor((job) => notifications.processDelivery(job));
     app.addHook("onClose", async () => queue.close());
   }
 
   app.get("/version", async () => ({ version: config.gitSha }));
-  app.get("/health", async () => ({ status: "ok" }));
+  app.get("/health", async () => {
+    await repository.checkHealth();
+    return { status: "ok" };
+  });
   registerApiRoutes(app, notifications, config);
 
   app.setErrorHandler((error, request, reply) => {
@@ -82,4 +87,11 @@ export function buildApp(options: BuildAppOptions = {}) {
   });
 
   return app;
+}
+
+function createPostgresRepository(config: AppConfig): PostgresNotificationRepository {
+  if (!config.postgresUrl) {
+    throw new Error("DATABASE_URL must be configured");
+  }
+  return new PostgresNotificationRepository(config.postgresUrl);
 }
