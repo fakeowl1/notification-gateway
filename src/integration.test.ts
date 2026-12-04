@@ -29,7 +29,7 @@ describe("PostgreSQL and BullMQ integration", () => {
       email: { send: emailSend },
       telegram: { send: telegramSend },
     });
-    const { app } = integration;
+    const { app, repository } = integration;
 
     try {
       const idempotencyKey = randomUUID();
@@ -89,6 +89,21 @@ describe("PostgreSQL and BullMQ integration", () => {
       expect(emailSend).toHaveBeenCalledOnce();
       expect(telegramSend).toHaveBeenCalledOnce();
       expect(processedBusinessProcessIds).toEqual([businessProcessId, businessProcessId]);
+
+      const persisted = await repository.findById(id);
+      expect(persisted?.status).toBe("SENT");
+      const delivery = persisted?.deliveries[0];
+      if (!delivery) throw new Error("Persisted notification has no delivery");
+      await expect(repository.updateNotification(id, { status: "PROCESSING" })).rejects.toThrow(
+        "Invalid notification status transition: SENT -> PROCESSING",
+      );
+      await expect(
+        repository.updateDelivery(id, delivery.id, { status: "RETRYING" }),
+      ).rejects.toThrow("Invalid delivery status transition: SENT -> RETRYING");
+
+      const afterRejectedTransitions = await repository.findById(id);
+      expect(afterRejectedTransitions?.status).toBe("SENT");
+      expect(afterRejectedTransitions?.deliveries[0]?.status).toBe("SENT");
     } finally {
       await integration.close();
     }
@@ -156,6 +171,7 @@ async function createIntegrationContext(adapters: Partial<Record<Channel, Channe
   const schemaConnection = new URL(connectionString);
   schemaConnection.searchParams.set("options", `-c search_path=${schema}`);
   const isolatedConnectionString = schemaConnection.toString();
+  const repository = new PostgresNotificationRepository(isolatedConnectionString);
   const app = buildApp({
     config: {
       port: 3000,
@@ -164,13 +180,14 @@ async function createIntegrationContext(adapters: Partial<Record<Channel, Channe
       postgresUrl: isolatedConnectionString,
       valkeyUrl,
     },
-    repository: new PostgresNotificationRepository(isolatedConnectionString),
+    repository,
     queue: new BullMqNotificationQueue(valkeyUrl),
     adapters,
   });
 
   return {
     app,
+    repository,
     async close() {
       try {
         await app.close();

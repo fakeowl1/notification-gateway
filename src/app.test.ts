@@ -36,6 +36,31 @@ describe("notification HTTP API", () => {
     expect(closeRepository).toHaveBeenCalledOnce();
   });
 
+  it("generates a business-process ID when the header is empty or malformed", async () => {
+    const app = buildApp({
+      repository: new InMemoryNotificationRepository(),
+      queue: new InMemoryNotificationQueue(),
+    });
+
+    try {
+      for (const candidate of ["", "not-a-uuid"]) {
+        const response = await app.inject({
+          method: "GET",
+          url: "/health",
+          headers: { "x-business-process-id": candidate },
+        });
+
+        expect(response.statusCode).toBe(200);
+        expect(response.headers["x-business-process-id"]).toMatch(
+          /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i,
+        );
+        expect(response.headers["x-business-process-id"]).not.toBe(candidate);
+      }
+    } finally {
+      await app.close();
+    }
+  });
+
   it("redacts Authorization credentials from logs and error responses regardless of header casing", async () => {
     const bearerToken = "request-bearer-secret";
     const providerCredential = "database-credential-secret";
@@ -147,6 +172,12 @@ describe("notification HTTP API", () => {
         payload,
       });
       expect(unauthorized.statusCode).toBe(401);
+      expect(unauthorized.json()).toEqual({
+        error: {
+          code: "UNAUTHORIZED",
+          message: "Valid bearer token required",
+        },
+      });
 
       const accepted = await app.inject({
         method: "POST",
@@ -199,6 +230,12 @@ describe("notification HTTP API", () => {
         payload: { ...payload, body: "Different message" },
       });
       expect(conflict.statusCode).toBe(409);
+      expect(conflict.json()).toEqual({
+        error: {
+          code: "IDEMPOTENCY_CONFLICT",
+          message: "Idempotency key was used with a different payload",
+        },
+      });
 
       await new Promise((resolve) => setTimeout(resolve, 10));
       const status = await app.inject({
@@ -226,6 +263,12 @@ describe("notification HTTP API", () => {
         payload,
       });
       expect(missingKey.statusCode).toBe(400);
+      expect(missingKey.json()).toEqual({
+        error: {
+          code: "INVALID_REQUEST",
+          message: "Idempotency-Key header is required",
+        },
+      });
 
       const invalidPayload = await app.inject({
         method: "POST",
@@ -242,6 +285,12 @@ describe("notification HTTP API", () => {
         },
       });
       expect(invalidPayload.statusCode).toBe(400);
+      expect(invalidPayload.json()).toEqual({
+        error: {
+          code: "INVALID_REQUEST",
+          message: "recipients.email is required for email",
+        },
+      });
 
       const notFound = await app.inject({
         method: "GET",
@@ -249,6 +298,12 @@ describe("notification HTTP API", () => {
         headers: { authorization: "Bearer prototype-token" },
       });
       expect(notFound.statusCode).toBe(404);
+      expect(notFound.json()).toEqual({
+        error: {
+          code: "NOT_FOUND",
+          message: "Notification not found",
+        },
+      });
     } finally {
       await app.close();
     }

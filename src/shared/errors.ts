@@ -12,3 +12,9 @@ export class DuplicateIdempotencyKeyError extends Error {
     super("Idempotency key already exists");
   }
 }
+
+export class InvalidStatusTransitionError extends Error {
+  constructor(entity: "delivery" | "notification", from: string, to: string) {
+    super(`Invalid ${entity} status transition: ${from} -> ${to}`);
+  }
+}
