@@ -1,9 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { PassThrough } from "node:stream";
+import pino from "pino";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "./app.js";
 import { InMemoryNotificationRepository } from "./repositories/in-memory-notification-repository.js";
 import { InMemoryNotificationQueue } from "./queue/in-memory-queue.js";
+import { createLoggerOptions } from "./shared/logger.js";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -32,6 +34,86 @@ describe("notification HTTP API", () => {
       await app.close();
     }
     expect(closeRepository).toHaveBeenCalledOnce();
+  });
+
+  it("redacts Authorization credentials from logs and error responses regardless of header casing", async () => {
+    const bearerToken = "request-bearer-secret";
+    const providerCredential = "database-credential-secret";
+    vi.stubEnv("SERVICE_BEARER_TOKEN", bearerToken);
+
+    const loggerStream = new PassThrough();
+    const logLines: string[] = [];
+    loggerStream.on("data", (chunk: Buffer) => logLines.push(chunk.toString()));
+    const logger = pino(createLoggerOptions(), loggerStream);
+
+    const repository = new InMemoryNotificationRepository();
+    vi.spyOn(repository, "findByIdempotencyKey").mockRejectedValue(
+      new Error(`Connection failed with ${providerCredential}`),
+    );
+    const app = buildApp({
+      repository,
+      queue: new InMemoryNotificationQueue(),
+      loggerStream,
+    });
+
+    try {
+      for (const headerName of ["authorization", "Authorization"]) {
+        const requestLog = {
+          req: { headers: { [headerName]: `Bearer ${bearerToken}` } },
+        };
+        logger.info(requestLog, `request log redaction ${headerName}`);
+        logger.error(requestLog, `error log redaction ${headerName}`);
+
+        const response = await app.inject({
+          method: "POST",
+          url: "/api/v1/notifications",
+          headers: {
+            [headerName]: `Bearer ${bearerToken}`,
+            "idempotency-key": randomUUID(),
+          },
+          payload: {
+            channels: ["email"],
+            recipients: { email: "user@example.com" },
+            subject: "Sensitive request",
+            body: "Verify redaction",
+            priority: "normal",
+          },
+        });
+
+        expect(response.statusCode).toBe(503);
+        expect(response.json()).toEqual({
+          error: {
+            code: "SERVICE_UNAVAILABLE",
+            message: "Notification service unavailable",
+          },
+        });
+        expect(response.body).not.toContain(bearerToken);
+        expect(response.body).not.toContain(providerCredential);
+      }
+    } finally {
+      await app.close();
+    }
+
+    type LogRecord = {
+      msg?: string;
+      req?: { headers?: Record<string, unknown> };
+    };
+    const logRecords = logLines.map((line) => JSON.parse(line) as LogRecord);
+    for (const headerName of ["authorization", "Authorization"]) {
+      const requestLog = logRecords.find(
+        (record) => record.msg === `request log redaction ${headerName}`,
+      );
+      const errorLog = logRecords.find(
+        (record) => record.msg === `error log redaction ${headerName}`,
+      );
+
+      expect(requestLog?.req?.headers?.[headerName]).toBe("[REDACTED]");
+      expect(errorLog?.req?.headers?.[headerName]).toBe("[REDACTED]");
+    }
+
+    const serializedLogs = logLines.join("");
+    expect(serializedLogs).not.toContain(bearerToken);
+    expect(serializedLogs).not.toContain(providerCredential);
   });
 
   it("authenticates, accepts, deduplicates, and exposes delivery status", async () => {
