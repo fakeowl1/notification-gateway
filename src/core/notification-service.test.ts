@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { NotificationService } from "./notification-service.js";
 import type { ChannelAdapter, DeliveryJob, NotificationQueue } from "./ports.js";
 import { InMemoryNotificationRepository } from "../repositories/in-memory-notification-repository.js";
@@ -57,6 +57,84 @@ describe("NotificationService", () => {
     expect(retryDelays[1]).toBeLessThanOrEqual(2_001);
     expect(retryDelays[2]).toBeLessThanOrEqual(4_001);
     expect(retryDelays[3]).toBeLessThanOrEqual(8_001);
+  });
+
+  it("schedules the retry below the max-attempt boundary with the expected backoff", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2025-01-01T00:00:00.000Z"));
+    vi.spyOn(Math, "random").mockReturnValue(0.5);
+    const harness = createFailingService();
+
+    try {
+      const { notification } = await submitNotification(harness.service);
+      let job = takeNextJob(harness.pendingJobs);
+
+      for (let attempt = 1; attempt < MAX_ATTEMPTS - 1; attempt += 1) {
+        await harness.service.processDelivery(job);
+        job = takeNextJob(harness.pendingJobs);
+      }
+
+      await harness.service.processDelivery(job);
+
+      const retry = harness.enqueuedJobs.at(-1);
+      const current = await harness.service.get(notification.id);
+      expect(retry?.job.attemptCount).toBe(MAX_ATTEMPTS - 1);
+      expect(retry?.delayMs).toBe(4_500);
+      expect(retry?.job.nextAttemptAt).toBe("2025-01-01T00:00:04.500Z");
+      expect(current?.status).toBe("PROCESSING");
+      expect(current?.deliveries[0]?.status).toBe("RETRYING");
+      expect(harness.pendingJobs).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+    }
+  });
+
+  it("stops scheduling retries and marks the delivery failed at the exact limit", async () => {
+    const harness = createFailingService();
+    const { notification } = await submitNotification(harness.service);
+    let job = takeNextJob(harness.pendingJobs);
+
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+      await harness.service.processDelivery(job);
+      if (attempt < MAX_ATTEMPTS) job = takeNextJob(harness.pendingJobs);
+    }
+
+    const failed = await harness.service.get(notification.id);
+    expect(harness.send).toHaveBeenCalledTimes(MAX_ATTEMPTS);
+    expect(harness.enqueuedJobs).toHaveLength(MAX_ATTEMPTS);
+    expect(harness.enqueuedJobs.slice(1).map(({ job: queued }) => queued.attemptCount)).toEqual([
+      1, 2, 3, 4,
+    ]);
+    expect(harness.pendingJobs).toHaveLength(0);
+    expect(failed?.status).toBe("FAILED");
+    expect(failed?.deliveries[0]).toMatchObject({
+      status: "DEAD",
+      attemptCount: MAX_ATTEMPTS,
+    });
+  });
+
+  it("does not enqueue duplicate retries for jobs beyond the limit after failure", async () => {
+    const harness = createFailingService();
+    const { notification } = await submitNotification(harness.service);
+    let job = takeNextJob(harness.pendingJobs);
+
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+      await harness.service.processDelivery(job);
+      if (attempt < MAX_ATTEMPTS) job = takeNextJob(harness.pendingJobs);
+    }
+
+    const enqueuedBeforeDuplicate = harness.enqueuedJobs.length;
+    await harness.service.processDelivery({
+      ...job,
+      attemptCount: MAX_ATTEMPTS + 1,
+    });
+
+    const failed = await harness.service.get(notification.id);
+    expect(harness.send).toHaveBeenCalledTimes(MAX_ATTEMPTS);
+    expect(harness.enqueuedJobs).toHaveLength(enqueuedBeforeDuplicate);
+    expect(failed?.status).toBe("FAILED");
+    expect(failed?.deliveries[0]?.status).toBe("DEAD");
   });
 
   it("recovers a persisted delivery after enqueueing fails", async () => {
@@ -150,3 +228,55 @@ describe("NotificationService", () => {
     expect((await service.get(notificationId))?.status).toBe("SENT");
   });
 });
+
+const MAX_ATTEMPTS = 5;
+
+function createFailingService() {
+  const pendingJobs: DeliveryJob[] = [];
+  const enqueuedJobs: Array<{ job: DeliveryJob; delayMs: number }> = [];
+  const queue: NotificationQueue = {
+    initialize: async () => {},
+    setProcessor: () => {},
+    close: async () => {},
+    enqueue: async (job, delayMs = 0) => {
+      const enqueued = { job, delayMs };
+      enqueuedJobs.push(enqueued);
+      pendingJobs.push(job);
+    },
+  };
+  const send = vi.fn<ChannelAdapter["send"]>(async () => {
+    throw new Error("temporary provider failure");
+  });
+  const adapter: ChannelAdapter = { send };
+
+  return {
+    service: new NotificationService(new InMemoryNotificationRepository(), queue, {
+      email: adapter,
+      telegram: adapter,
+      discord: adapter,
+    }),
+    pendingJobs,
+    enqueuedJobs,
+    send,
+  };
+}
+
+async function submitNotification(service: NotificationService) {
+  return service.submit(
+    randomUUID(),
+    {
+      channels: ["email"],
+      recipients: { email: "user@example.com" },
+      subject: "Retry boundary",
+      body: "Test retry limits",
+      priority: "normal",
+    },
+    randomUUID(),
+  );
+}
+
+function takeNextJob(pendingJobs: DeliveryJob[]): DeliveryJob {
+  const job = pendingJobs.shift();
+  if (!job) throw new Error("Expected a queued delivery job");
+  return job;
+}

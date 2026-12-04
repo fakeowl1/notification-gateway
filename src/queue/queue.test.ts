@@ -340,6 +340,43 @@ describe("BullMqNotificationQueue", () => {
     );
   });
 
+  it("uses stable job IDs for duplicate attempts around the retry limit", async () => {
+    const maxAttempts = 5;
+    const queue = new BullMqNotificationQueue("redis://localhost:6379");
+    queue.setProcessor(vi.fn(async () => {}));
+    await queue.initialize();
+
+    const belowLimit = createJob({ attemptCount: maxAttempts - 1 });
+    const atLimit = createJob({ attemptCount: maxAttempts });
+    await queue.enqueue(belowLimit, 4_500);
+    await queue.enqueue(atLimit);
+    await queue.enqueue(atLimit);
+
+    expect(bullMqMocks.queues[0]?.add).toHaveBeenNthCalledWith(
+      1,
+      "deliver-notification",
+      belowLimit,
+      {
+        jobId: "delivery-1-4",
+        delay: 4_500,
+        removeOnComplete: true,
+        removeOnFail: true,
+      },
+    );
+    expect(bullMqMocks.queues[0]?.add).toHaveBeenNthCalledWith(2, "deliver-notification", atLimit, {
+      jobId: "delivery-1-5",
+      delay: 0,
+      removeOnComplete: true,
+      removeOnFail: true,
+    });
+    expect(bullMqMocks.queues[0]?.add).toHaveBeenNthCalledWith(
+      3,
+      "deliver-notification",
+      atLimit,
+      expect.objectContaining({ jobId: "delivery-1-5" }),
+    );
+  });
+
   it("propagates readiness and enqueue failures", async () => {
     const queue = new BullMqNotificationQueue("redis://localhost:6379");
     queue.setProcessor(vi.fn(async () => {}));
