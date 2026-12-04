@@ -20,6 +20,7 @@
   "main": "index.js",
   "scripts": {
     "test": "vitest run --passWithNoTests --exclude src/integration.test.ts",
+    "test:mutation": "stryker run",
     "format": "oxfmt --write ./src/",
     "format:check": "oxfmt --check ./src/",
     "test:watch": "vitest",
@@ -38,6 +39,8 @@
     "pg": "^8.23.1"
   },
   "devDependencies": {
+    "@stryker-mutator/core": "^10.1.1",
+    "@stryker-mutator/vitest-runner": "^10.1.1",
     "@types/node": "^26.6.6",
     "@types/pg": "^8.23.1",
     "husky": "^9.1.7",

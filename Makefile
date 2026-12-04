@@ -1,4 +1,4 @@
-.PHONY: install format check check-deps test-unit test-integration test-load test build run smoke clean
+.PHONY: install format check check-deps test-unit test-integration test-mutation test-load test build run smoke clean
 
 GIT_SHA := $(shell git rev-parse --short HEAD 2>/dev/null || echo "dev")
 
@@ -16,6 +16,9 @@ check-deps:
 
 test-unit:
 	npm test
+
+test-mutation:
+	npm run test:mutation
 
 test-integration:
 	@set -eu; \

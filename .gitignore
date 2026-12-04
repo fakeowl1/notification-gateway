@@ -82,6 +82,8 @@ out
 .nuxt
 dist
 .output
+.stryker-tmp/
+reports/mutation/
 
 # Gatsby files
 .cache/
