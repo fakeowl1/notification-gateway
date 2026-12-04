@@ -9,7 +9,7 @@ export type AppLoggerStream = NonNullable<FastifyLoggerOptions["stream"]>;
 export function createLoggerOptions(stream?: AppLoggerStream) {
   return {
     redact: {
-      paths: ["req.headers.authorization"],
+      paths: ["req.headers.authorization", "req.headers.Authorization"],
       censor: "[REDACTED]",
     },
     mixin: () => ({

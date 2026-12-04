@@ -1,6 +1,7 @@
 import { DuplicateIdempotencyKeyError } from "../shared/errors.js";
 import type { NotificationRecord } from "../shared/types.js";
 import type { DeliveryJob, DeliveryUpdate, NotificationRepository } from "../core/ports.js";
+import { assertDeliveryTransition, assertNotificationTransition } from "./status-transitions.js";
 
 export class InMemoryNotificationRepository implements NotificationRepository {
   private readonly notifications = new Map<string, NotificationRecord>();
@@ -85,12 +86,14 @@ export class InMemoryNotificationRepository implements NotificationRepository {
       const sentCount = notification.deliveries.filter(
         (delivery) => delivery.status === "SENT",
       ).length;
-      notification.status =
+      const status =
         sentCount === notification.deliveries.length
           ? "SENT"
           : sentCount === 0
             ? "FAILED"
             : "PARTIAL_FAILED";
+      assertNotificationTransition(notification.status, status);
+      notification.status = status;
     }
   }
 
@@ -119,12 +122,16 @@ export class InMemoryNotificationRepository implements NotificationRepository {
     const notification = this.notifications.get(notificationId);
     const delivery = notification?.deliveries.find((item) => item.id === deliveryId);
     if (!notification || !delivery) return undefined;
+    if (update.status !== undefined) assertDeliveryTransition(delivery.status, update.status);
     Object.assign(delivery, update);
     return structuredClone(notification);
   }
 
   async updateNotification(id: string, update: Pick<NotificationRecord, "status">): Promise<void> {
     const notification = this.notifications.get(id);
-    if (notification) Object.assign(notification, update);
+    if (notification) {
+      assertNotificationTransition(notification.status, update.status);
+      Object.assign(notification, update);
+    }
   }
 }

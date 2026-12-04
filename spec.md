@@ -45,7 +45,7 @@
 
 - [ ] **NFR-1 (Reliability):** Retry up to 5 attempts total with exponential backoff plus jitter (`1s`-`60s`); after the 5th failure mark the delivery `DEAD`, store `last_error`, and emit a dead-letter record.
 - [ ] **NFR-2 (Performance):** `p95` ingestion latency under `120 ms` at `500 rps` sustained; `5s` timeout on external API calls.
-- [ ] **NFR-3 (Security):** Authenticate callers with scoped service bearer tokens; redact bot tokens, SMTP credentials, and webhook URLs from logs and responses (including `last_error`).
+- [x] **NFR-3 (Security):** Authenticate callers with scoped service bearer tokens; redact bot tokens, SMTP credentials, and webhook URLs from logs and responses (including `last_error`).
 
 * [x] **NFR-4:** Given any `4xx` or `5xx` error during notification processing, then the service returns a structured error response without exposing sensitive data.
 

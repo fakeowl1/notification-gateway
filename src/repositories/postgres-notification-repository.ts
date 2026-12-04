@@ -9,6 +9,7 @@ import type {
   Channel,
 } from "../shared/types.js";
 import type { DeliveryJob, DeliveryUpdate, NotificationRepository } from "../core/ports.js";
+import { assertDeliveryTransition, assertNotificationTransition } from "./status-transitions.js";
 
 const schema = `
   CREATE TABLE IF NOT EXISTS notifications (
@@ -302,20 +303,78 @@ export class PostgresNotificationRepository implements NotificationRepository {
       if (update.status && update.status !== "SENDING") {
         assignments.push("lease_until = NULL");
       }
-      await this.pool.query(
-        `UPDATE deliveries SET ${assignments.join(", ")}
-         WHERE notification_id = $1 AND id = $2`,
-        [notificationId, deliveryId, ...entries.map(([, value]) => value)],
-      );
+      if (update.status === undefined) {
+        await this.pool.query(
+          `UPDATE deliveries SET ${assignments.join(", ")}
+           WHERE notification_id = $1 AND id = $2`,
+          [notificationId, deliveryId, ...entries.map(([, value]) => value)],
+        );
+      } else {
+        const client = await this.pool.connect();
+        try {
+          await client.query("BEGIN");
+          const current = await client.query<{ status: DeliveryStatus }>(
+            "SELECT status FROM deliveries WHERE notification_id = $1 AND id = $2 FOR UPDATE",
+            [notificationId, deliveryId],
+          );
+          const currentStatus = current.rows[0]?.status;
+          if (currentStatus !== undefined) {
+            assertDeliveryTransition(currentStatus, update.status);
+            await client.query(
+              `UPDATE deliveries SET ${assignments.join(", ")}
+               WHERE notification_id = $1 AND id = $2`,
+              [notificationId, deliveryId, ...entries.map(([, value]) => value)],
+            );
+          }
+          await client.query("COMMIT");
+        } catch (error) {
+          try {
+            await client.query("ROLLBACK");
+          } catch (rollbackError) {
+            throw new AggregateError(
+              [error, rollbackError],
+              "Delivery update failed and rollback could not complete",
+            );
+          }
+          throw error;
+        } finally {
+          client.release();
+        }
+      }
     }
     return this.findById(notificationId);
   }
 
   async updateNotification(id: string, update: Pick<NotificationRecord, "status">): Promise<void> {
-    await this.pool.query("UPDATE notifications SET status = $2 WHERE id = $1", [
-      id,
-      update.status,
-    ]);
+    const client = await this.pool.connect();
+    try {
+      await client.query("BEGIN");
+      const current = await client.query<{ status: NotificationStatus }>(
+        "SELECT status FROM notifications WHERE id = $1 FOR UPDATE",
+        [id],
+      );
+      const currentStatus = current.rows[0]?.status;
+      if (currentStatus !== undefined) {
+        assertNotificationTransition(currentStatus, update.status);
+        await client.query("UPDATE notifications SET status = $2 WHERE id = $1", [
+          id,
+          update.status,
+        ]);
+      }
+      await client.query("COMMIT");
+    } catch (error) {
+      try {
+        await client.query("ROLLBACK");
+      } catch (rollbackError) {
+        throw new AggregateError(
+          [error, rollbackError],
+          "Notification update failed and rollback could not complete",
+        );
+      }
+      throw error;
+    } finally {
+      client.release();
+    }
   }
 
   private async loadNotification(row: NotificationRow): Promise<NotificationRecord> {
