@@ -1,4 +1,4 @@
-.PHONY: install format check check-deps test-unit test-integration test-mutation test-load test build run smoke clean
+.PHONY: install format check check-deps test-unit test-integration test-mutation test-load test migrate build run smoke clean
 
 GIT_SHA := $(shell git rev-parse --short HEAD 2>/dev/null || echo "dev")
 
@@ -67,6 +67,9 @@ test-load: build
 	LOAD_TEST_URL='http://127.0.0.1:3998' EXPECTED_GIT_SHA=$(GIT_SHA) SERVICE_BEARER_TOKEN='load-test-token' node scripts/test-load.mjs
 
 test: test-unit test-integration
+
+migrate:
+	npm run migrate
 
 build:
 	npm run build

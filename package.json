@@ -29,6 +29,7 @@
     "build": "tsc",
     "check": "npm run format:check && npm run lint && npm run typecheck && npm run test",
     "prepare": "husky",
+    "migrate": "npm run build && node dist/migrate.js",
     "start": "node dist/index.js"
   },
   "dependencies": {
