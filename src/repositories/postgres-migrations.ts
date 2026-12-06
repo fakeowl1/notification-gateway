@@ -14,11 +14,34 @@ export async function runPostgresMigrations(
   pool: Pool,
   migrationsDirectory = join(process.cwd(), "migrations"),
 ): Promise<void> {
+  await runSqlStage(pool, migrationsDirectory, "schema_migrations", true);
+}
+
+export async function runPostgresDataUpdates(
+  pool: Pool,
+  updatesDirectory = join(process.cwd(), "data-updates"),
+): Promise<void> {
+  await runSqlStage(pool, updatesDirectory, "data_updates", true);
+}
+
+export async function runPostgresIndexBuilds(
+  pool: Pool,
+  indexBuildsDirectory = join(process.cwd(), "index-builds"),
+): Promise<void> {
+  await runSqlStage(pool, indexBuildsDirectory, "index_builds", false);
+}
+
+async function runSqlStage(
+  pool: Pool,
+  directory: string,
+  trackingTable: "schema_migrations" | "data_updates" | "index_builds",
+  transactional: boolean,
+): Promise<void> {
   const client = await pool.connect();
   try {
     await client.query("SELECT pg_advisory_lock(hashtext('notification_gateway_migrations'))");
     await client.query(`
-      CREATE TABLE IF NOT EXISTS schema_migrations (
+      CREATE TABLE IF NOT EXISTS ${trackingTable} (
         version TEXT PRIMARY KEY,
         name TEXT NOT NULL,
         checksum CHAR(64) NOT NULL,
@@ -26,9 +49,9 @@ export async function runPostgresMigrations(
       )
     `);
 
-    const migrations = await loadMigrations(migrationsDirectory);
+    const migrations = await loadMigrations(directory);
     const applied = await client.query<{ version: string; checksum: string }>(
-      "SELECT version, checksum FROM schema_migrations",
+      `SELECT version, checksum FROM ${trackingTable}`,
     );
     const appliedByVersion = new Map(applied.rows.map((row) => [row.version, row.checksum]));
 
@@ -41,17 +64,17 @@ export async function runPostgresMigrations(
         continue;
       }
 
-      await client.query("BEGIN");
+      if (transactional) await client.query("BEGIN");
       try {
         await client.query(migration.sql);
         await client.query(
-          `INSERT INTO schema_migrations (version, name, checksum)
+          `INSERT INTO ${trackingTable} (version, name, checksum)
            VALUES ($1, $2, $3)`,
           [migration.version, migration.name, migration.checksum],
         );
-        await client.query("COMMIT");
+        if (transactional) await client.query("COMMIT");
       } catch (error) {
-        await client.query("ROLLBACK");
+        if (transactional) await client.query("ROLLBACK");
         throw error;
       }
     }

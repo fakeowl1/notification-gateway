@@ -1,4 +1,4 @@
-.PHONY: install format check check-deps test-unit test-integration test-mutation test-load test migrate build run smoke clean
+.PHONY: install format check check-deps test-unit test-integration test-mutation test-load test migrate update-data build-indexes build run smoke clean
 
 GIT_SHA := $(shell git rev-parse --short HEAD 2>/dev/null || echo "dev")
 
@@ -70,6 +70,12 @@ test: test-unit test-integration
 
 migrate:
 	npm run migrate
+
+update-data:
+	npm run update-data
+
+build-indexes:
+	npm run build-indexes
 
 build:
 	npm run build
