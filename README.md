@@ -51,10 +51,6 @@ For recipients, use `email`, `telegram_chat_id`, and `discord_webhook_url` keys 
 
 ## PostgreSQL migrations
 
-Versioned migrations live in `migrations/*.sql`. Apply them with:
-
 ```sh
 npm run migrate
 ```
-
-The migration runner acquires a PostgreSQL advisory lock, checks checksums, and applies each pending migration in its own transaction. Container startup runs migrations before the application starts.
