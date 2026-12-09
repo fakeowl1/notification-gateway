@@ -1,4 +1,4 @@
-.PHONY: install format check check-deps test-unit test-integration test-mutation test-load test migrate update-data build-indexes build run smoke clean
+.PHONY: install format check check-deps test-unit test-integration test-e2e test-mutation mutation test-load test migrate update-data build-indexes build run smoke clean
 
 GIT_SHA := $(shell git rev-parse --short HEAD 2>/dev/null || echo "dev")
 
@@ -19,6 +19,8 @@ test-unit:
 
 test-mutation:
 	npm run test:mutation
+
+mutation: test-mutation
 
 test-integration:
 	@set -eu; \
@@ -66,7 +68,9 @@ test-load: build
 	if [ "$$ready" -ne 1 ]; then cat "$$log_file" >&2; echo "Application did not become ready" >&2; exit 1; fi; \
 	LOAD_TEST_URL='http://127.0.0.1:3998' EXPECTED_GIT_SHA=$(GIT_SHA) SERVICE_BEARER_TOKEN='load-test-token' node scripts/test-load.mjs
 
-test: test-unit test-integration
+test-e2e: test-integration
+
+test: test-unit test-e2e
 
 migrate:
 	npm run migrate
