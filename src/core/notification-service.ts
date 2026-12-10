@@ -15,10 +15,12 @@ import type {
 } from "./ports.js";
 import {
   ChannelAdaptersService,
+  NotificationLoggerService,
   NotificationQueueService,
   NotificationRepositoryService,
   NotificationServiceContext,
 } from "./dependencies.js";
+import { createComponentLogger, type AppLogger } from "../shared/logger.js";
 
 const MAX_ATTEMPTS = 5;
 
@@ -29,7 +31,10 @@ export class NotificationService {
       const repository = yield* NotificationRepositoryService;
       const queue = yield* NotificationQueueService;
       const adapters = yield* ChannelAdaptersService;
-      return NotificationServiceContext.of(new NotificationService(repository, queue, adapters));
+      const logger = yield* NotificationLoggerService;
+      return NotificationServiceContext.of(
+        new NotificationService(repository, queue, adapters, logger),
+      );
     }),
   );
 
@@ -37,6 +42,7 @@ export class NotificationService {
     private readonly repository: NotificationRepository,
     private readonly queue: NotificationQueue,
     private readonly adapters: Record<Channel, ChannelAdapter>,
+    private readonly logger: AppLogger = createComponentLogger(),
   ) {}
 
   async submit(
@@ -86,6 +92,14 @@ export class NotificationService {
     }
 
     await this.enqueuePending(notification);
+    this.logger.info(
+      {
+        notificationId,
+        businessProcessId,
+        deliveryCount: notification.deliveries.length,
+      },
+      "Notification accepted and delivery jobs queued",
+    );
 
     return { notification, created: true };
   }
@@ -114,16 +128,37 @@ export class NotificationService {
     );
     if (!claimed) return;
 
+    this.logger.info(
+      {
+        notificationId: notification.id,
+        deliveryId: delivery.id,
+        businessProcessId: job.businessProcessId,
+        attemptCount: job.attemptCount + 1,
+      },
+      "Delivery attempt started",
+    );
     await this.repository.updateNotification(notification.id, { status: "PROCESSING" });
     const attemptCount = job.attemptCount + 1;
 
     let result: { providerMessageId: string };
     try {
       result = await this.adapters[delivery.channel].send(notification.payload, delivery.channel);
-    } catch {
+    } catch (error) {
       const terminal = attemptCount >= MAX_ATTEMPTS;
       const delayMs = retryDelayMs(attemptCount);
       const nextAttemptAt = terminal ? null : new Date(Date.now() + delayMs).toISOString();
+      let updatedNotification: NotificationRecord | undefined;
+      this.logger.warn(
+        {
+          notificationId: notification.id,
+          deliveryId: delivery.id,
+          businessProcessId: job.businessProcessId,
+          attemptCount,
+          terminal,
+          errorName: error instanceof Error ? error.name : "UnknownError",
+        },
+        "Delivery attempt failed",
+      );
       if (terminal) {
         await this.repository.markDeliveryDead(
           notification.id,
@@ -132,7 +167,7 @@ export class NotificationService {
           "Delivery attempt failed",
         );
       } else {
-        await this.repository.updateDelivery(notification.id, delivery.id, {
+        updatedNotification = await this.repository.updateDelivery(notification.id, delivery.id, {
           status: "RETRYING",
           lastError: "Delivery attempt failed",
           nextAttemptAt,
@@ -147,16 +182,29 @@ export class NotificationService {
         );
       }
 
-      await this.finalizeIfComplete(notification.id);
+      if (terminal) {
+        await this.finalizeIfComplete(await this.repository.findById(notification.id));
+      } else {
+        await this.finalizeIfComplete(updatedNotification);
+      }
       return;
     }
 
-    await this.repository.updateDelivery(notification.id, delivery.id, {
+    const updatedNotification = await this.repository.updateDelivery(notification.id, delivery.id, {
       status: "SENT",
       providerMessageId: result.providerMessageId,
       lastError: null,
     });
-    await this.finalizeIfComplete(notification.id);
+    this.logger.info(
+      {
+        notificationId: notification.id,
+        deliveryId: delivery.id,
+        businessProcessId: job.businessProcessId,
+        attemptCount,
+      },
+      "Delivery attempt succeeded",
+    );
+    await this.finalizeIfComplete(updatedNotification);
   }
 
   private async resolveDuplicate(
@@ -195,8 +243,7 @@ export class NotificationService {
     return this.queue.enqueue(job, delayMs);
   }
 
-  private async finalizeIfComplete(notificationId: string): Promise<void> {
-    const current = await this.repository.findById(notificationId);
+  private async finalizeIfComplete(current: NotificationRecord | undefined): Promise<void> {
     if (!current || !current.deliveries.every((delivery) => isTerminal(delivery.status))) {
       return;
     }
@@ -208,7 +255,15 @@ export class NotificationService {
         : sentCount === 0
           ? "FAILED"
           : "PARTIAL_FAILED";
-    await this.repository.updateNotification(notificationId, { status });
+    await this.repository.updateNotification(current.id, { status });
+    this.logger.info(
+      {
+        notificationId: current.id,
+        businessProcessId: current.businessProcessId,
+        status,
+      },
+      "Notification processing completed",
+    );
   }
 }
 

@@ -1,6 +1,7 @@
 import { Queue, Worker, type ConnectionOptions } from "bullmq";
 import type { DeliveryJob, NotificationQueue } from "../core/ports.js";
 import { runWithBusinessProcessId } from "../shared/business-process-context.js";
+import { createComponentLogger, type AppLogger } from "../shared/logger.js";
 
 const queueName = "notification-deliveries";
 
@@ -13,6 +14,7 @@ export class BullMqNotificationQueue implements NotificationQueue {
   constructor(
     valkeyUrl: string,
     private readonly onError: (job: DeliveryJob) => void = () => {},
+    private readonly logger: AppLogger = createComponentLogger(),
   ) {
     const url = new URL(valkeyUrl);
     if (url.protocol !== "redis:" && url.protocol !== "rediss:") {
@@ -36,15 +38,38 @@ export class BullMqNotificationQueue implements NotificationQueue {
     });
     this.worker = new Worker<DeliveryJob>(
       queueName,
-      (job) => runWithBusinessProcessId(job.data.businessProcessId, () => processor(job.data)),
+      (job) =>
+        runWithBusinessProcessId(job.data.businessProcessId, () => {
+          this.logger.info(
+            {
+              notificationId: job.data.notificationId,
+              deliveryId: job.data.deliveryId,
+              businessProcessId: job.data.businessProcessId,
+              attemptCount: job.data.attemptCount + 1,
+            },
+            "Delivery worker started job",
+          );
+          return processor(job.data);
+        }),
       {
         connection: this.connection,
         concurrency: 10,
         maxStalledCount: 2,
       },
     );
-    this.worker.on("failed", (job) => {
-      if (job) this.onError(job.data);
+    this.worker.on("failed", (job, error) => {
+      if (job) {
+        this.logger.error(
+          {
+            notificationId: job.data.notificationId,
+            deliveryId: job.data.deliveryId,
+            businessProcessId: job.data.businessProcessId,
+            errorName: error instanceof Error ? error.name : "UnknownError",
+          },
+          "Delivery worker job failed",
+        );
+        this.onError(job.data);
+      }
     });
     await Promise.all([this.queue.waitUntilReady(), this.worker.waitUntilReady()]);
   }

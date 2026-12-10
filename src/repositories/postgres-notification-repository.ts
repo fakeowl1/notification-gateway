@@ -11,6 +11,7 @@ import type {
 import type { DeliveryJob, DeliveryUpdate, NotificationRepository } from "../core/ports.js";
 import { assertDeliveryTransition, assertNotificationTransition } from "./status-transitions.js";
 import { runPostgresMigrations } from "./postgres-migrations.js";
+import { createComponentLogger, type AppLogger } from "../shared/logger.js";
 
 interface NotificationRow extends QueryResultRow {
   id: string;
@@ -43,9 +44,11 @@ const deliveryColumns: Record<keyof DeliveryUpdate, string> = {
 
 export class PostgresNotificationRepository implements NotificationRepository {
   private readonly pool: Pool;
+  private readonly logger: AppLogger;
 
-  constructor(connectionString: string) {
+  constructor(connectionString: string, logger: AppLogger = createComponentLogger()) {
     this.pool = new Pool({ connectionString });
+    this.logger = logger;
   }
 
   async initialize(): Promise<void> {
@@ -84,12 +87,18 @@ export class PostgresNotificationRepository implements NotificationRepository {
           notification.createdAt,
         ],
       );
-      for (const delivery of notification.deliveries) {
+      if (notification.deliveries.length > 0) {
+        const values = notification.deliveries
+          .map((_, index) => {
+            const offset = index * 8;
+            return `($${offset + 1}, $${offset + 2}, $${offset + 3}, $${offset + 4}, $${offset + 5}, $${offset + 6}, $${offset + 7}, $${offset + 8})`;
+          })
+          .join(", ");
         await client.query(
           `INSERT INTO deliveries
             (id, notification_id, channel, status, attempt_count, next_attempt_at, last_error, provider_message_id)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-          [
+           VALUES ${values}`,
+          notification.deliveries.flatMap((delivery) => [
             delivery.id,
             delivery.notificationId,
             delivery.channel,
@@ -98,10 +107,20 @@ export class PostgresNotificationRepository implements NotificationRepository {
             delivery.nextAttemptAt,
             delivery.lastError,
             delivery.providerMessageId,
-          ],
+          ]),
         );
       }
       await client.query("COMMIT");
+      this.logger.info(
+        {
+          operation: "createNotification",
+          notificationId: notification.id,
+          businessProcessId: notification.businessProcessId,
+          deliveryCount: notification.deliveries.length,
+          result: "persisted",
+        },
+        "Notification database operation completed",
+      );
     } catch (error) {
       try {
         await client.query("ROLLBACK");
@@ -112,8 +131,27 @@ export class PostgresNotificationRepository implements NotificationRepository {
         );
       }
       if (isIdempotencyViolation(error)) {
+        this.logger.warn(
+          {
+            operation: "createNotification",
+            notificationId: notification.id,
+            businessProcessId: notification.businessProcessId,
+            result: "duplicate",
+          },
+          "Notification database operation rejected",
+        );
         throw new DuplicateIdempotencyKeyError();
       }
+      this.logger.error(
+        {
+          operation: "createNotification",
+          notificationId: notification.id,
+          businessProcessId: notification.businessProcessId,
+          errorName: error instanceof Error ? error.name : "UnknownError",
+          result: "failed",
+        },
+        "Notification database operation failed",
+      );
       throw error;
     } finally {
       client.release();
@@ -159,13 +197,18 @@ export class PostgresNotificationRepository implements NotificationRepository {
           OR (d.status = 'SENDING' AND (d.lease_until IS NULL OR d.lease_until <= NOW()))
        ORDER BY d.next_attempt_at NULLS FIRST, d.id`,
     );
-    return result.rows.map((row) => ({
+    const jobs = result.rows.map((row) => ({
       notificationId: row.notification_id,
       deliveryId: row.delivery_id,
       businessProcessId: row.business_process_id,
       attemptCount: row.attempt_count,
       nextAttemptAt: row.next_attempt_at ? asIsoString(row.next_attempt_at) : null,
     }));
+    this.logger.info(
+      { operation: "findPendingDeliveries", resultCount: jobs.length },
+      "Notification database operation completed",
+    );
+    return jobs;
   }
 
   async claimDelivery(
@@ -185,7 +228,18 @@ export class PostgresNotificationRepository implements NotificationRepository {
        RETURNING id`,
       [notificationId, deliveryId, attemptCount],
     );
-    return result.rowCount === 1;
+    const claimed = result.rowCount === 1;
+    this.logger.info(
+      {
+        operation: "claimDelivery",
+        notificationId,
+        deliveryId,
+        attemptCount,
+        result: claimed ? "claimed" : "notClaimed",
+      },
+      "Notification database operation completed",
+    );
+    return claimed;
   }
 
   async reconcileCompletedNotifications(): Promise<void> {
@@ -237,6 +291,16 @@ export class PostgresNotificationRepository implements NotificationRepository {
         );
       }
       await client.query("COMMIT");
+      this.logger.info(
+        {
+          operation: "markDeliveryDead",
+          notificationId,
+          deliveryId,
+          attemptCount,
+          result: result.rowCount === 1 ? "markedDead" : "unchanged",
+        },
+        "Notification database operation completed",
+      );
     } catch (error) {
       try {
         await client.query("ROLLBACK");
@@ -304,7 +368,17 @@ export class PostgresNotificationRepository implements NotificationRepository {
         }
       }
     }
-    return this.findById(notificationId);
+    const notification = await this.findById(notificationId);
+    this.logger.info(
+      {
+        operation: "updateDelivery",
+        notificationId,
+        deliveryId,
+        result: notification ? "updated" : "notFound",
+      },
+      "Notification database operation completed",
+    );
+    return notification;
   }
 
   async updateNotification(id: string, update: Pick<NotificationRecord, "status">): Promise<void> {
@@ -324,6 +398,15 @@ export class PostgresNotificationRepository implements NotificationRepository {
         ]);
       }
       await client.query("COMMIT");
+      this.logger.info(
+        {
+          operation: "updateNotification",
+          notificationId: id,
+          status: update.status,
+          result: currentStatus === undefined ? "notFound" : "updated",
+        },
+        "Notification database operation completed",
+      );
     } catch (error) {
       try {
         await client.query("ROLLBACK");
