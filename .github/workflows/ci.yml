@@ -25,12 +25,12 @@ jobs:
         with:
           node-version: 24
           cache: npm
-
-      - name: PR Conventional Commit Validation
+        
+      - name: Validates the pull request
         if: github.event_name == 'pull_request'
-        uses: ytanikin/pr-conventional-commits@1.4.0
+        uses: Namchee/conventional-pr
         with:
-          task_types: '["feat","fix","docs","test","ci","refactor","perf","chore","revert"]'
+          access_token: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Install dependencies
         run: npm ci
