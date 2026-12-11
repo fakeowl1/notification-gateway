@@ -4,34 +4,20 @@ The staging host polls GHCR for the `latest` image. GitHub Actions only builds a
 
 ## One-time setup
 
-1. Point a DNS record for the private staging hostname at the home public IP and forward TCP ports 80 and 443 to this host. Configure HTTPS on the existing Nginx virtual host. Do not expose PostgreSQL or Valkey ports.
-2. Install Docker Engine, the Compose plugin, `curl`, and `systemd`. Clone the repository at `/opt/notification-gateway`; create the `staging-deploy` user and add it to the `docker` group. Make that user the owner of the clone.
-3. In `deploy/staging`, copy `.env.example` to `.env` and `runtime/nginx-upstream.conf.example` to `runtime/nginx-upstream.conf`. Set `STAGING_DOMAIN` privately and use long hex-only values for `POSTGRES_PASSWORD` and `SERVICE_BEARER_TOKEN`. Set `.env` ownership to `staging-deploy` and run `chmod 600 .env`. Never commit or send `.env`.
-4. In the Nginx HTTPS virtual host for the staging hostname, put this inside the `location /` block:
+1. Point a DNS record for the staging hostname at the home public IP and forward TCP ports 80 and 443 to this host. Configure a valid HTTPS virtual host on the existing Nginx. Do not expose PostgreSQL or Valkey ports.
+2. Install Docker Engine, the Compose plugin, Nginx, `curl`, `openssl`, `systemd`, and `sudo`. After the CD workflow is merged and has published its first image to GHCR, clone the repository at `/opt/notification-gateway`.
+3. In the Nginx HTTPS virtual host for the staging hostname, put this inside the `location /` block:
 
    ```nginx
    include /opt/notification-gateway/deploy/staging/runtime/nginx-upstream.conf;
    ```
 
-   Allow the `staging-deploy` user to run only `nginx -t` and `systemctl reload nginx` without a password using a narrowly scoped sudoers entry. Substitute the executable paths returned by `command -v nginx` and `command -v systemctl`:
-
-   ```sudoers
-   staging-deploy ALL=(root) NOPASSWD: /usr/sbin/nginx -t, /usr/bin/systemctl reload nginx
-   ```
-
-   The upstream fragment is changed by the deployment script; Nginx is tested before each graceful reload.
-5. If the GHCR package is private, authenticate Docker on the server with a token that has only `read:packages`; do not put that token in GitHub Actions. Alternatively, make the staging package public.
-6. From `deploy/staging`, start the persistent dependencies:
+4. From the repository root, run:
 
    ```sh
-   docker compose up -d postgres valkey
+   sudo ./deploy/staging/setup.sh
    ```
 
-7. Install the systemd service and timer files from `systemd/` into `/etc/systemd/system/`. If the repository is not at `/opt/notification-gateway`, update the paths in the service file. Then enable polling:
+   The script creates `staging-deploy` and `.env` if needed, generates long random secrets, checks the Nginx include/TLS setup, installs the limited sudoers rule and systemd units, starts PostgreSQL/Valkey, performs the initial deployment, and enables the polling timer. It does not install system packages or edit your Nginx virtual host. If GHCR is private, it securely prompts for a username and a token with only `read:packages`; Docker stores the login for the deployment account on the server. Never put the token in GitHub Actions.
 
-   ```sh
-   sudo systemctl daemon-reload
-   sudo systemctl enable --now notification-gateway-staging-pull.timer
-   ```
-
-After a push to `main`, the timer detects the new image within about a minute. Check `sudo journalctl -u notification-gateway-staging-pull.service` and verify `https://<your-private-hostname>/version` reports the deployed SHA. Docker volumes retain PostgreSQL and Valkey data across power outages and container restarts.
+After a push to `main`, the timer detects the new image within about a minute. Check `sudo journalctl -u notification-gateway-staging-pull.service` and verify `https://<your-staging-hostname>/version` from outside your home network; it should report the deployed SHA. Docker volumes retain PostgreSQL and Valkey data across power outages and container restarts.
