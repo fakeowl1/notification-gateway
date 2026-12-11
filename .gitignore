@@ -84,6 +84,9 @@ dist
 .output
 .stryker-tmp/
 reports/mutation/
+/deploy/staging/runtime/active-slot
+/deploy/staging/runtime/active-sha
+/deploy/staging/runtime/nginx-upstream.conf
 
 # Gatsby files
 .cache/

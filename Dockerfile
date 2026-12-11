@@ -15,6 +15,7 @@ FROM node:24-alpine AS runtime
 ARG GIT_SHA=unknown
 ENV NODE_ENV=production
 ENV GIT_SHA=${GIT_SHA}
+LABEL org.opencontainers.image.revision=${GIT_SHA}
 
 WORKDIR /app
 
