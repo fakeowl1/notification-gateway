@@ -10,6 +10,12 @@ export interface PostgresMigration {
   sql: string;
 }
 
+const legacyChecksums: Readonly<Record<string, readonly string[]>> = {
+  "schema_migrations:001_initial schema": [
+    "14bad32e2bc112a76b518dddc6590a1ee33ca6b34a4f85a920871e1ae8d1c8f2",
+  ],
+};
+
 export async function runPostgresMigrations(
   pool: Pool,
   migrationsDirectory = join(process.cwd(), "migrations"),
@@ -31,10 +37,17 @@ export async function runPostgresIndexBuilds(
   await runSqlStage(pool, indexBuildsDirectory, "index_builds", false);
 }
 
+export async function runPostgresSeeds(
+  pool: Pool,
+  seedsDirectory = join(process.cwd(), "seeds"),
+): Promise<void> {
+  await runSqlStage(pool, seedsDirectory, "seed_runs", true);
+}
+
 async function runSqlStage(
   pool: Pool,
   directory: string,
-  trackingTable: "schema_migrations" | "data_updates" | "index_builds",
+  trackingTable: "schema_migrations" | "data_updates" | "index_builds" | "seed_runs",
   transactional: boolean,
 ): Promise<void> {
   const client = await pool.connect();
@@ -58,7 +71,12 @@ async function runSqlStage(
     for (const migration of migrations) {
       const existingChecksum = appliedByVersion.get(migration.version);
       if (existingChecksum !== undefined) {
-        if (existingChecksum !== migration.checksum) {
+        const key = `${trackingTable}:${migration.version}_${migration.name}`;
+        const knownLegacyChecksums = legacyChecksums[key] ?? [];
+        if (
+          existingChecksum !== migration.checksum &&
+          !knownLegacyChecksums.includes(existingChecksum)
+        ) {
           throw new Error(`Migration ${migration.version}_${migration.name} checksum changed`);
         }
         continue;

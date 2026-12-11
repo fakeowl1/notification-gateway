@@ -23,6 +23,7 @@ COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --chown=node:node migrations ./migrations
 COPY --chown=node:node data-updates ./data-updates
+COPY --chown=node:node seeds ./seeds
 COPY --chown=node:node index-builds ./index-builds
 COPY --chown=node:node docker-entrypoint.sh ./docker-entrypoint.sh
 

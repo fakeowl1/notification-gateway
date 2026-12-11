@@ -21,9 +21,6 @@ CREATE TABLE IF NOT EXISTS deliveries (
   UNIQUE (notification_id, channel)
 );
 
-CREATE INDEX IF NOT EXISTS deliveries_notification_id_idx
-  ON deliveries(notification_id);
-
 CREATE TABLE IF NOT EXISTS delivery_dead_letters (
   id UUID PRIMARY KEY,
   notification_id UUID NOT NULL REFERENCES notifications(id) ON DELETE CASCADE,

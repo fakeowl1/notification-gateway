@@ -4,6 +4,7 @@ import {
   runPostgresDataUpdates,
   runPostgresIndexBuilds,
   runPostgresMigrations,
+  runPostgresSeeds,
 } from "./repositories/postgres-migrations.js";
 
 const config = loadConfig();
@@ -16,9 +17,10 @@ const runStage = {
   schema: runPostgresMigrations,
   data: runPostgresDataUpdates,
   indexes: runPostgresIndexBuilds,
+  seed: runPostgresSeeds,
 }[stage];
 if (!runStage) {
-  throw new Error(`Unknown PostgreSQL task "${stage}". Use schema, data, or indexes.`);
+  throw new Error(`Unknown PostgreSQL task "${stage}". Use schema, data, indexes, or seed.`);
 }
 
 const pool = new Pool({ connectionString: config.postgresUrl });

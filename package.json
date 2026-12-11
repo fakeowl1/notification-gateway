@@ -32,6 +32,7 @@
     "migrate": "npm run build && node dist/migrate.js schema",
     "update-data": "npm run build && node dist/migrate.js data",
     "build-indexes": "npm run build && node dist/migrate.js indexes",
+    "seed": "npm run build && node dist/migrate.js seed",
     "start": "node dist/index.js"
   },
   "dependencies": {
