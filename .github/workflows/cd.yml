@@ -5,6 +5,10 @@ on:
     branches:
       - main
 
+concurrency:
+  group: staging-image
+  cancel-in-progress: false
+
 permissions:
   contents: read
   packages: write
@@ -34,6 +38,7 @@ jobs:
         with:
           context: .
           push: true
+          platforms: linux/amd64
           build-args: |
             GIT_SHA=${{ github.sha }}
           tags: |
