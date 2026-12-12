@@ -12,7 +12,7 @@ if (!config.postgresUrl) {
   throw new Error("DATABASE_URL must be configured");
 }
 
-const stage = process.argv[2] ?? "schema";
+  const stage = process.argv[2] ?? "schema";
 const runStage = {
   schema: runPostgresMigrations,
   data: runPostgresDataUpdates,
