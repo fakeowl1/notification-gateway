@@ -48,3 +48,9 @@ For recipients, use `email`, `telegram_chat_id`, and `discord_webhook_url` keys 
 - `make check` runs formatting, lint, type-checking, and unit tests.
 - `make test-integration` starts PostgreSQL and Valkey and tests the HTTP API against PostgreSQL.
 - `make smoke` builds and starts the service briefly, then checks `/version`.
+
+## PostgreSQL migrations
+
+```sh
+npm run migrate
+```

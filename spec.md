@@ -3,18 +3,18 @@
 **Date:** 2026-11-22 | **Status:** Implemented prototype + PostgreSQL integration
 **ADRs:** [ADR-001](../docs/adr/001-async-queue-bullmq.md), [ADR-002](../docs/adr/002-duplicate-deliveries.md), [ADR-003](../docs/adr/003-channel-adapter-ports.md), [ADR-004](../docs/adr/004-database-management-system.md), [ADR-005](../docs/adr/005-logging-strategy.md), [ADR-006](../docs/adr/006-manage-dependencies.md)
 
-## 1. What & Why
+## What & Why
 
 **What:** Asynchronous microservice that accepts notification requests and delivers them via Email, Telegram, and Discord with per-channel tracking and retries.  
 **Why:** Decouples upstream services from slow or rate-limited messaging APIs while preventing duplicate or dropped deliveries.  
 **Storage:** PostgreSQL (notification state), Valkey (BullMQ jobs).
 
-## 2. Out of scope
+## Out of scope
 
 - User preference management, opt-out lists, template visual editors.
 - Inbound webhooks, two-way chat replies, SMS/push channels.
 
-## 3. Acceptance Criteria
+## Acceptance Criteria
 
 **Functional**
 
@@ -53,7 +53,7 @@
 
 **Verification:** `make test-unit` (AC-3, NFR-1), `make test-integration` (AC-1, AC-2, AC-4), `make test-load` (NFR-2), `make check-deps` (section 4 rules), `make smoke` (AC-5).
 
-## 4. Architecture
+## Architecture
 
 | Module         | Responsibility                                                   | Allowed deps             | Why this boundary                    |
 | -------------- | ---------------------------------------------------------------- | ------------------------ | ------------------------------------ |
@@ -89,7 +89,7 @@
 
 Rules: `channels` is non-empty and a subset of `email|telegram|discord`; each channel needs a matching `recipients` entry; `subject` is required only for `email`; `priority` is `normal|high`. Invalid payload -> `400`. Channel-specific formatting (Markdown/HTML/embeds) is done in adapters, not in the payload. `payload_hash` = SHA-256 of the canonicalized JSON.
 
-## 5. Data & Relations
+## Data & Relations
 ```mermaid
 erDiagram
     NOTIFICATION ||--o{ DELIVERY : "fan-out"
@@ -123,7 +123,7 @@ Forbidden: `SENT -> RETRYING`, `DEAD -> SENT`
 **Non-critical data:** Cache in Valkey that does not affect the main state and can be safely rebuilt.
 **Load & growth:** `Delivery` is expected to have the highest record volume.
 
-## 6. Data Update Scenarios
+## Data Update Scenarios
 
 1. **Happy path:** `POST` commits `NOTIFICATION` (`null -> PENDING`, `payload`, `payload_hash`) and `DELIVERY` rows (`null -> QUEUED`) in one transaction, **then** enqueues one BullMQ job per delivery (`jobId = delivery.id`); worker sets `QUEUED -> SENDING` (and `PENDING -> PROCESSING` for the first one); on success `DELIVERY.status: SENDING -> SENT`, `provider_message_id` is set, and `NOTIFICATION.status` is finalized once all deliveries are terminal.
 
@@ -131,17 +131,32 @@ Forbidden: `SENT -> RETRYING`, `DEAD -> SENT`
 
 3. **Infra failure / edge case:** If PostgreSQL is down on `POST`, return `503` with nothing written. If Valkey enqueue fails after commit, a compensating transaction deletes the new rows and `POST` returns `503`; if that also fails, a sweeper re-enqueues `QUEUED` deliveries older than 60s (idempotent thanks to `jobId`). If a worker crashes while `SENDING`, BullMQ lock expiry re-queues the stalled job and the worker sets `SENDING -> RETRYING` (counts as an attempt). A job whose `DELIVERY` row is not yet visible is retried. Delivery is **at-least-once**: a crash after provider acceptance but before `SENT` is saved may produce a duplicate message.
 
-## 7. Risks & Decisions
+## Risks & Decisions
 
-| Risk                                                  | Impact | Mitigation                                                                    | ADR                                                 |
+| Risk                                                  | Impact | Mitigation                                                                    | ADR                  |
 | ----------------------------------------------------- | ------ | ----------------------------------------------------------------------------- | --------------------------------------------------- |
 | Channel rate limits (`429`) delay urgent alerts       | High   | BullMQ worker concurrency limits and delayed backoff retries                  | [ADR-001](../docs/adr/001-async-queue-bullmq.md)    |
 | Duplicate deliveries on network retries               | Med    | `idempotency_key` uniqueness, `provider_message_id`, at-least-once documented | [ADR-002](../docs/adr/002-duplicate-deliveries.md)  |
 | Provider payload/formatting drift in Telegram/Discord | Med    | Isolate formatting and error mapping inside channel adapters                  | [ADR-003](../docs/adr/003-channel-adapter-ports.md) |
 
-## 8. Audit
+## Audit
 
 - **PostgreSQL start:** pool is initialized, `SELECT now()` is executed, and schema initialization is completed before requests are accepted.
 - **N+1:** status loading executes one notification query plus one delivery query; no list endpoint performs per-item repository calls. Recovery re-enqueues with a single pending-delivery query.
 - **Infra failures:** PostgreSQL or Valkey startup failure stops startup; enqueue failure leaves persisted pending deliveries for periodic and startup reconciliation; worker crash is handled by lease expiry.
 - **At-least-once:** provider acceptance followed by a crash before the status update may repeat a message; this is documented and client idempotency plus delivery job IDs limit duplicates.
+
+## Continuous integration
+
+- Triggers: Pull requests and pushes to working branches (excluding `main` as a separate trigger).
+- Checks: lint, type check, conventional commits, formatting.
+- Merge policy: blocked without green CI status via branch protection on `main`.
+- Access boundaries: CI runner has no access to `staging`/`prod` databases and no SSH access to deployment/prod hosts; migrations run on container startup.
+- Audit: intentional error, failed run, fix, green run; keep logs proof.
+
+## Continuous delivery
+
+- When it runs: After a commit or merge in `main`.
+- Where it deploys: Internet-reachable `staging` environment, triggered without SSH from CI and with CI isolated from `staging`/`prod` databases.
+- Container boot flow: Separate steps for blocking schema migrations, non-blocking data changes, and index builds on startup (seed kept outside migrations), identical across `staging` and `prod`.
+- Zero-downtime and checks: Traffic moves to the new slot only after it is ready (blue-green), while `GET /version` exposes the active commit SHA; save deploy logs as evidence.

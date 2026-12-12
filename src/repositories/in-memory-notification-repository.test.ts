@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { PassThrough } from "node:stream";
 import { describe, expect, it } from "vitest";
 import { InvalidStatusTransitionError } from "../shared/errors.js";
 import type {
@@ -8,8 +9,23 @@ import type {
   NotificationStatus,
 } from "../shared/types.js";
 import { InMemoryNotificationRepository } from "./in-memory-notification-repository.js";
+import { createComponentLogger } from "../shared/logger.js";
 
 describe("InMemoryNotificationRepository status transitions", () => {
+  it("includes the business-process ID in the persisted-operation log", async () => {
+    const stream = new PassThrough();
+    let output = "";
+    stream.on("data", (chunk: Buffer) => {
+      output += chunk.toString();
+    });
+    const repository = new InMemoryNotificationRepository(createComponentLogger(stream));
+    const notification = createNotification();
+
+    await repository.create(notification);
+
+    expect(output).toContain(notification.businessProcessId);
+  });
+
   it("allows queued deliveries to retry and eventually become terminal", async () => {
     const repository = new InMemoryNotificationRepository();
     const notification = createNotification();

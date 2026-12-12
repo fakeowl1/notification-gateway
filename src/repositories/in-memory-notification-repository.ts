@@ -2,10 +2,13 @@ import { DuplicateIdempotencyKeyError } from "../shared/errors.js";
 import type { NotificationRecord } from "../shared/types.js";
 import type { DeliveryJob, DeliveryUpdate, NotificationRepository } from "../core/ports.js";
 import { assertDeliveryTransition, assertNotificationTransition } from "./status-transitions.js";
+import { createComponentLogger, type AppLogger } from "../shared/logger.js";
 
 export class InMemoryNotificationRepository implements NotificationRepository {
   private readonly notifications = new Map<string, NotificationRecord>();
   private readonly idempotencyKeys = new Map<string, string>();
+
+  constructor(private readonly logger: AppLogger = createComponentLogger()) {}
 
   async initialize(): Promise<void> {}
 
@@ -19,6 +22,16 @@ export class InMemoryNotificationRepository implements NotificationRepository {
     }
     this.notifications.set(notification.id, structuredClone(notification));
     this.idempotencyKeys.set(notification.idempotencyKey, notification.id);
+    this.logger.info(
+      {
+        operation: "createNotification",
+        notificationId: notification.id,
+        businessProcessId: notification.businessProcessId,
+        deliveryCount: notification.deliveries.length,
+        result: "persisted",
+      },
+      "Notification database operation completed",
+    );
   }
 
   async delete(id: string): Promise<void> {

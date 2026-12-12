@@ -1,0 +1,12 @@
+[Unit]
+Description=Pull and deploy the latest notification-gateway staging image
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=staging-deploy
+SupplementaryGroups=docker
+WorkingDirectory=/opt/notification-gateway/deploy/staging
+ExecStart=/opt/notification-gateway/deploy/staging/poll.sh
+TimeoutStartSec=3h

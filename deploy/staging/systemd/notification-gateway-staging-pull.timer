@@ -1,0 +1,10 @@
+[Unit]
+Description=Check GHCR for a new notification-gateway staging image
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+Unit=notification-gateway-staging-pull.service
+
+[Install]
+WantedBy=timers.target

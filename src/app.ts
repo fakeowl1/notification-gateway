@@ -11,6 +11,7 @@ import { NotificationService } from "./core/notification-service.js";
 import {
   AppConfigService,
   ChannelAdaptersService,
+  NotificationLoggerService,
   NotificationQueueService,
   NotificationRepositoryService,
   NotificationServiceContext,
@@ -21,7 +22,7 @@ import {
   runWithBusinessProcessId,
 } from "./shared/business-process-context.js";
 import { createLoggerOptions } from "./shared/logger.js";
-import type { AppLoggerStream } from "./shared/logger.js";
+import { createComponentLogger, type AppLoggerStream } from "./shared/logger.js";
 import type { Channel } from "./shared/types.js";
 import { registerApiRoutes } from "./api/routes.js";
 import { PostgresNotificationRepository } from "./repositories/postgres-notification-repository.js";
@@ -47,6 +48,7 @@ export function buildApp(options: BuildAppOptions = {}) {
     logger: createLoggerOptions(options.loggerStream),
     logController: new LogController({ disableRequestLogging: true }),
   });
+  const componentLogger = createComponentLogger(options.loggerStream);
   app.addHook("onRequest", (request, reply, done) => {
     const header = request.headers["x-business-process-id"];
     const businessProcessId = createBusinessProcessId(
@@ -60,8 +62,15 @@ export function buildApp(options: BuildAppOptions = {}) {
   const runtime = createNotificationRuntime(
     config,
     options,
+    componentLogger,
     (job) => {
-      app.log.error({ notificationId: job.notificationId }, "Notification job failed unexpectedly");
+      app.log.error(
+        {
+          notificationId: job.notificationId,
+          businessProcessId: job.businessProcessId,
+        },
+        "Notification job failed unexpectedly",
+      );
     },
     (error) => {
       app.log.error(
@@ -117,6 +126,7 @@ export function buildApp(options: BuildAppOptions = {}) {
 function createNotificationRuntime(
   config: AppConfig,
   options: BuildAppOptions,
+  logger: ReturnType<typeof createComponentLogger>,
   onQueueError: (job: DeliveryJob) => void,
   onRecoveryError: (error: unknown) => void,
 ): NotificationRuntime {
@@ -126,7 +136,11 @@ function createNotificationRuntime(
     Effect.gen(function* () {
       const currentConfig = yield* AppConfigService;
       const repository = yield* Effect.acquireRelease(
-        Effect.sync(() => options.repository ?? createPostgresRepository(currentConfig)),
+        Effect.sync(
+          () =>
+            options.repository ??
+            createPostgresRepository(currentConfig, logger.child({ component: "repository" })),
+        ),
         (resource) => Effect.promise(() => resource.close()),
       );
       yield* Effect.tryPromise({
@@ -144,7 +158,15 @@ function createNotificationRuntime(
     Effect.gen(function* () {
       const currentConfig = yield* AppConfigService;
       const queue = yield* Effect.acquireRelease(
-        Effect.sync(() => options.queue ?? createBullMqQueue(currentConfig, onQueueError)),
+        Effect.sync(
+          () =>
+            options.queue ??
+            createBullMqQueue(
+              currentConfig,
+              onQueueError,
+              logger.child({ component: "delivery-worker" }),
+            ),
+        ),
         (resource) => Effect.promise(() => resource.close()),
       );
       return NotificationQueueService.of(queue);
@@ -160,6 +182,7 @@ function createNotificationRuntime(
     repositoryLayer.pipe(Layer.provideMerge(configLayer)),
     queueLayer,
     Layer.succeed(ChannelAdaptersService)(adapters),
+    Layer.succeed(NotificationLoggerService)(logger.child({ component: "notification-service" })),
   );
   const applicationLayer = NotificationService.layer.pipe(Layer.provideMerge(infrastructureLayer));
   const managedRuntime = ManagedRuntime.make(applicationLayer);
@@ -206,19 +229,23 @@ function createNotificationRuntime(
   };
 }
 
-function createPostgresRepository(config: AppConfig): PostgresNotificationRepository {
+function createPostgresRepository(
+  config: AppConfig,
+  logger: ReturnType<typeof createComponentLogger>,
+): PostgresNotificationRepository {
   if (!config.postgresUrl) {
     throw new Error("DATABASE_URL must be configured");
   }
-  return new PostgresNotificationRepository(config.postgresUrl);
+  return new PostgresNotificationRepository(config.postgresUrl, logger);
 }
 
 function createBullMqQueue(
   config: AppConfig,
   onQueueError: (job: DeliveryJob) => void,
+  logger: ReturnType<typeof createComponentLogger>,
 ): BullMqNotificationQueue {
   if (!config.valkeyUrl) {
     throw new Error("VALKEY_URL must be configured");
   }
-  return new BullMqNotificationQueue(config.valkeyUrl, onQueueError);
+  return new BullMqNotificationQueue(config.valkeyUrl, onQueueError, logger);
 }

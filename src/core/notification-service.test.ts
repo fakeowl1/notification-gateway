@@ -6,6 +6,36 @@ import { InMemoryNotificationRepository } from "../repositories/in-memory-notifi
 import type { Channel, NotificationPayload } from "../shared/types.js";
 
 describe("NotificationService", () => {
+  it("uses the updated repository result instead of reloading during delivery finalization", async () => {
+    const repository = new InMemoryNotificationRepository();
+    const jobs: DeliveryJob[] = [];
+    const queue: NotificationQueue = {
+      initialize: async () => {},
+      setProcessor: () => {},
+      close: async () => {},
+      enqueue: async (job) => {
+        jobs.push(job);
+      },
+    };
+    const adapter: ChannelAdapter = {
+      send: async () => ({ providerMessageId: "provider-id" }),
+    };
+    const service = new NotificationService(repository, queue, {
+      email: adapter,
+      telegram: adapter,
+      discord: adapter,
+    });
+    const { notification } = await submitNotification(service);
+    const findById = vi.spyOn(repository, "findById");
+    const job = jobs[0];
+    if (!job) throw new Error("Expected an initial delivery job");
+
+    await service.processDelivery(job);
+
+    expect(findById).toHaveBeenCalledOnce();
+    expect((await service.get(notification.id))?.status).toBe("SENT");
+  });
+
   it("retries a failed delivery five times and then marks it DEAD", async () => {
     const jobs: DeliveryJob[] = [];
     const retryDelays: number[] = [];
