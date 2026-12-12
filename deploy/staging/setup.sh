@@ -7,6 +7,9 @@ readonly COMPOSE_FILE="$STAGING_DIR/compose.yaml"
 readonly ENV_FILE="$STAGING_DIR/.env"
 readonly RUNTIME_DIR="$STAGING_DIR/runtime"
 readonly UPSTREAM_FILE="$RUNTIME_DIR/nginx-upstream.conf"
+readonly NGINX_CONFIG="/etc/nginx/conf.d/notification-gateway-staging.conf"
+readonly ACME_CONFIG="/etc/nginx/conf.d/notification-gateway-staging-acme.conf"
+readonly ACME_WEBROOT="/var/www/certbot"
 readonly DEPLOY_SERVICE="notification-gateway-staging-pull.service"
 readonly DEPLOY_TIMER="notification-gateway-staging-pull.timer"
 readonly DEPLOY_USER="${STAGING_DEPLOY_USER:-staging-deploy}"
@@ -20,11 +23,12 @@ if [[ "$EUID" -ne 0 ]]; then
   fail "run this script as root, for example: sudo $0"
 fi
 
-if [[ ! -f "$COMPOSE_FILE" || ! -f "$STAGING_DIR/deploy.sh" ]]; then
+if [[ ! -f "$COMPOSE_FILE" || ! -f "$STAGING_DIR/deploy.sh" ||
+  ! -f "$STAGING_DIR/nginx/ng.conf" ]]; then
   fail "could not find the staging deployment files under $STAGING_DIR"
 fi
 
-for command_name in docker nginx systemctl visudo runuser openssl curl; do
+for command_name in docker nginx systemctl visudo runuser openssl curl certbot; do
   command -v "$command_name" >/dev/null 2>&1 ||
     fail "required command not found: $command_name"
 done
@@ -47,11 +51,9 @@ fi
 usermod -aG docker "$DEPLOY_USER"
 
 if [[ ! -f "$ENV_FILE" ]]; then
-  read -r -p "Staging hostname (without https://): " staging_domain
-  if [[ ! "$staging_domain" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ||
-    "$staging_domain" == *..* ]]; then
-    fail "enter a valid DNS hostname"
-  fi
+  read -r -p "Public staging hostname (DNS must point to this server): " staging_domain
+  [[ "$staging_domain" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] ||
+    fail "enter a valid public DNS hostname"
 
   cat >"$ENV_FILE" <<EOF
 STAGING_DOMAIN=$staging_domain
@@ -63,6 +65,28 @@ SERVICE_BEARER_TOKEN=$(openssl rand -hex 32)
 EOF
   printf 'Created %s with generated credentials.\n' "$ENV_FILE"
 fi
+
+replace_example_secret() {
+  local key="$1"
+  local placeholder="$2"
+  local count
+  local generated
+  local temporary_file
+
+  count="$(grep -Fxc "$key=$placeholder" "$ENV_FILE" || true)"
+  if [[ "$count" == 1 ]]; then
+    generated="$(openssl rand -hex 32)"
+    temporary_file="$(mktemp "$STAGING_DIR/.env.XXXXXX")"
+    awk -v old_line="$key=$placeholder" -v new_line="$key=$generated" \
+      '$0 == old_line { $0 = new_line } { print }' \
+      "$ENV_FILE" >"$temporary_file"
+    mv "$temporary_file" "$ENV_FILE"
+    printf 'Generated a new value for %s in %s.\n' "$key" "$ENV_FILE"
+  fi
+}
+
+replace_example_secret POSTGRES_PASSWORD replace_with_a_long_hex_secret
+replace_example_secret SERVICE_BEARER_TOKEN replace_with_a_long_random_token
 
 if [[ ! -f "$UPSTREAM_FILE" ]]; then
   install -D -m 0644 "$STAGING_DIR/runtime/nginx-upstream.conf.example" "$UPSTREAM_FILE"
@@ -83,8 +107,8 @@ postgres_user="$(env_value POSTGRES_USER)"
 postgres_password="$(env_value POSTGRES_PASSWORD)"
 service_token="$(env_value SERVICE_BEARER_TOKEN)"
 
-[[ "$staging_domain" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ &&
-  "$staging_domain" != *..* ]] || fail "invalid STAGING_DOMAIN in $ENV_FILE"
+[[ "$staging_domain" =~ ^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$ ]] ||
+  fail "set STAGING_DOMAIN to a valid public DNS hostname in $ENV_FILE"
 [[ "$staging_image" =~ ^[a-z0-9][a-z0-9./:_-]*$ ]] ||
   fail "invalid STAGING_IMAGE in $ENV_FILE"
 [[ "$postgres_db" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] ||
@@ -106,6 +130,7 @@ chmod 0600 "$ENV_FILE"
 
 nginx_bin="$(command -v nginx)"
 systemctl_bin="$(command -v systemctl)"
+
 sudoers_file="/etc/sudoers.d/notification-gateway-staging"
 sudoers_tmp="$(mktemp)"
 trap 'rm -f "$sudoers_tmp"' EXIT
@@ -118,15 +143,76 @@ install -o root -g root -m 0440 "$sudoers_tmp" "$sudoers_file"
 rm -f "$sudoers_tmp"
 trap - EXIT
 
+if [[ -e "$NGINX_CONFIG" ]] &&
+  ! grep -Fq 'Managed by notification-gateway staging setup.' "$NGINX_CONFIG"; then
+  fail "$NGINX_CONFIG already exists and is not managed by this setup script"
+fi
+
+install -d -o root -g root -m 0755 "$ACME_WEBROOT/.well-known/acme-challenge"
+cert_path="/etc/letsencrypt/live/$staging_domain"
+if [[ -s "$cert_path/fullchain.pem" && -s "$cert_path/privkey.pem" ]]; then
+  :
+elif [[ ! -e "$cert_path/fullchain.pem" && ! -e "$cert_path/privkey.pem" ]]; then
+  if [[ -e "$ACME_CONFIG" ]] &&
+    ! grep -Fq 'Managed by notification-gateway staging setup.' "$ACME_CONFIG"; then
+    fail "$ACME_CONFIG already exists and is not managed by this setup script"
+  fi
+  cat >"$ACME_CONFIG" <<EOF
+# Managed by notification-gateway staging setup.
+server {
+    listen 80;
+    listen [::]:80;
+    server_name $staging_domain;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root $ACME_WEBROOT;
+    }
+
+    location / {
+        return 404;
+    }
+}
+EOF
+  chmod 0644 "$ACME_CONFIG"
+  nginx -t
+  if ! nginx -T 2>&1 | grep -Fq "$ACME_CONFIG"; then
+    fail "Nginx does not include $ACME_CONFIG; configure its conf.d include and retry"
+  fi
+  systemctl reload nginx
+  if ! certbot certonly --webroot --webroot-path "$ACME_WEBROOT" \
+    --domain "$staging_domain"; then
+    fail "Certbot failed; check public DNS, TCP port 80 forwarding, and retry setup"
+  fi
+  rm -f "$ACME_CONFIG"
+else
+  fail "incomplete Let's Encrypt certificate files under $cert_path; repair them before retrying"
+fi
+
+escaped_upstream_file="$(printf '%s' "$UPSTREAM_FILE" | sed 's/[&|]/\\&/g')"
+nginx_config_tmp="$(mktemp)"
+trap 'rm -f "$nginx_config_tmp" "$nginx_config_tmp.managed"' EXIT
+sed \
+  -e "s|__STAGING_DOMAIN__|$staging_domain|g" \
+  -e "s|__UPSTREAM_FILE__|$escaped_upstream_file|g" \
+  "$STAGING_DIR/nginx/ng.conf" >"$nginx_config_tmp"
+{
+  printf '# Managed by notification-gateway staging setup.\n'
+  cat "$nginx_config_tmp"
+} >"$nginx_config_tmp.managed"
+install -o root -g root -m 0644 "$nginx_config_tmp.managed" "$NGINX_CONFIG"
+rm -f "$nginx_config_tmp" "$nginx_config_tmp.managed"
+trap - EXIT
+
 nginx -t
 if ! nginx -T 2>&1 | grep -Fq "include $UPSTREAM_FILE;"; then
-  fail "add 'include $UPSTREAM_FILE;' inside the HTTPS location / block, then rerun"
+  fail "the generated Nginx configuration is not active; check that conf.d is included"
 fi
+systemctl reload nginx
 if ! curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
   --connect-timeout 5 --max-time 15 \
   --resolve "$staging_domain:443:127.0.0.1" "https://$staging_domain/" \
   >/dev/null; then
-  fail "HTTPS for $staging_domain is not ready in Nginx; configure its TLS virtual host first"
+  fail "HTTPS for $staging_domain is not ready on port 443"
 fi
 
 run_as_deploy_user() {
@@ -172,5 +258,5 @@ fi
 systemctl enable --now "$DEPLOY_TIMER"
 
 printf '\nStaging deployment completed.\n'
-printf 'Check from outside your home network: https://%s/version\n' "$staging_domain"
+printf 'Check the deployed service at: https://%s/version\n' "$staging_domain"
 printf 'Logs: journalctl -u %s -n 80 --no-pager\n' "$DEPLOY_SERVICE"
